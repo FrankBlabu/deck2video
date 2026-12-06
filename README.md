@@ -189,7 +189,8 @@ through the usual adapters, cache and word timestamps. Segment id = the waypoint
   `footage / 2 s` clamped to 1..cap, so a 200 ms dialog fill stays readable and a 20 s recompute
   is a short wait.
 - *Time-lapse marker.* A "4×" chip is drawn while the speed is above 1.5×.
-- *Dwell.* Every event is held 0.7 s, narrated or not; consecutive field commits of one dialog
+- *Dwell.* In a single-bundle build every event is held 0.7 s, narrated or not (reels hold only
+  the events their beats name, see *Hold policy*); consecutive field commits of one dialog
   are one hold (0.3 s longer per further field) before the next event.
 - *Lead and tail* are holds of the first and last frame (`--lead`, `--tail`); segments are
   separated by 0.25 s; app-session boundaries dip through black (0.3 s).
@@ -297,6 +298,19 @@ items:
   without the chip. A cut never removes an event, so every beat still resolves; the retime runs on
   the footage after the cuts. `check` lists every cut (from, to, seconds removed) and the
   projection includes them; `reel-index.json` records them per clip.
+- **Hold policy.** A hold is something the narration asks for. In a reel only the events a beat
+  names (`[[<event id>@<action>]]`) freeze the picture; every other event is still drawn (cursor,
+  outline, chip, shown for `dwell` seconds) but plays at the clip's retimed speed, so a 1,000-event
+  act no longer holds for minutes:
+
+  ```yaml
+  hold: beats       # reel default: beats | all (every event, as a single bundle) | none
+  dwell: 0.7        # seconds a hold lasts, and an unheld event's chip stays
+  ```
+
+  A clip may set its own `hold` and `dwell`. The single-bundle build keeps `all`. `check` projects
+  with the same policy, and idle cuts work unchanged: the gaps between unheld events count as
+  footage. Bundles are never modified.
 - A clip may start at a waypoint that began before the recording (`start_ms < 0`, e.g.
   `cold-start`): its start is clamped to the first frame.
 - Not covered yet: cues inside reel clips.

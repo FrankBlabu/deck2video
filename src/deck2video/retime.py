@@ -15,8 +15,11 @@ Rules (the decisions the issue left open, recorded in the README):
 * **Unnarrated footage** (before the first anchor, or in a clip without words) plays at
   ``footage / 2 s`` clamped to ``1..cap``: a 200 ms dialog fill stays readable, a 20 s
   recompute becomes a short wait.
-* **Dwell.** Every event is held for ``dwell`` seconds (consecutive field commits of one dialog
-  share one hold, before the next event), so each action is visible however fast the footage runs.
+* **Dwell.** Under ``hold="all"`` every event is held for ``dwell`` seconds (consecutive field
+  commits of one dialog share one hold, before the next event), so each action is visible however
+  fast the footage runs. Under ``hold="beats"`` only the events in ``hold_events`` (the ones the
+  narration names) are held; ``"none"`` holds no event. An unheld event keeps its cursor and chip,
+  shown for ``dwell`` seconds while the footage plays on.
 * **Time-lapse marker** above ``timelapse_above`` (1.5×).
 * **Lead and tail** are holds of the first and last frame (``Pad``).
 
@@ -47,6 +50,10 @@ class Params(BaseModel):
     cap: float = Field(default=4.0, ge=1, le=16)
     timelapse_above: float = 1.5
     dwell: float = 0.7
+    hold: Literal["all", "beats", "none"] = "all"
+    """Which events freeze the picture: every one, only ``hold_events``, or none."""
+    hold_events: list[int] = []
+    """Event indices the narration names (the holds under ``hold="beats"``)."""
     lead: float = 0.3
     tail: float = 0.9
     fade_in: float = 0.0
@@ -218,6 +225,8 @@ class _Piece(BaseModel):
     b: int
     chunk: int | None
     holds: list[HoldPoint]
+    events: list[int]
+    """Every event of the piece, held or not."""
 
 
 def _hold_src(point: HoldPoint, a: int, b: int) -> int:
@@ -344,7 +353,14 @@ def _plan(
         mine = [
             i for i in in_range if a <= events[i].time_ms < b or (last and events[i].time_ms == b)
         ]
-        pieces.append(_Piece(a=a, b=b, chunk=chunk, holds=hold_points(events, mine, params)))
+        held = {
+            "all": mine,
+            "beats": [i for i in mine if i in set(params.hold_events)],
+            "none": [],
+        }[params.hold]
+        pieces.append(
+            _Piece(a=a, b=b, chunk=chunk, holds=hold_points(events, held, params), events=mine)
+        )
 
     spans: list[Span] = []
     infos: list[PieceInfo] = []
@@ -380,7 +396,7 @@ def _plan(
         assert cursor - first == info.frames
         info.start = first
         infos.append(info)
-        _record_events(p, piece_spans, pairs, events, event_frames, hold_ends)
+        _record_events(p, piece_spans, pairs, events, event_frames, hold_ends, params)
     emit(
         Span(
             role="tail",
@@ -487,24 +503,29 @@ def _record_events(
     events: list[Event],
     event_frames: dict[int, int],
     hold_ends: dict[int, int],
+    params: Params,
 ) -> None:
-    """Output frame at which each event of the piece plays, and where its hold ends."""
+    """Output frame at which each event of the piece plays, and where its hold ends.
+
+    An unheld event is shown for ``dwell`` seconds from its frame, while the footage plays on."""
     plays = [s for s in spans if s.kind == "play"]
     for point, span in hold_spans:
         for i in point.members:
             hold_ends[i] = span.start + span.frames
-    for point in p.holds:
-        for i in point.members:
-            t = events[i].time_ms
-            # frames played before the event, plus the holds that precede it
-            event_frames[i] = _frame_of(t, plays, hold_spans, point)
+    owner = {i: point for point in p.holds for i in point.members}
+    shown = max(1, round(params.dwell * FPS))
+    for i in p.events:
+        own = owner.get(i)
+        event_frames[i] = _frame_of(events[i].time_ms, plays, hold_spans, own)
+        if own is None:
+            hold_ends[i] = event_frames[i] + shown
 
 
 def _frame_of(
     t: int,
     plays: list[Span],
     hold_spans: list[tuple[HoldPoint, Span]],
-    own: HoldPoint,
+    own: HoldPoint | None,
 ) -> int:
     # the play frame whose source time reaches t, else the start of the hold that covers it
     for s in plays:
@@ -514,4 +535,6 @@ def _frame_of(
     for point, span in hold_spans:
         if point is own:
             return span.start
-    return plays[-1].start + plays[-1].frames if plays else hold_spans[0][1].start
+    if plays:
+        return plays[-1].start + plays[-1].frames
+    return hold_spans[0][1].start if hold_spans else 0
