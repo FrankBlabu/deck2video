@@ -73,14 +73,19 @@ def page_html(slide: Slide, font_css: str, init_script: str = "", page_number: i
 class Renderer:
     """One browser for a whole build; :meth:`open` loads a slide into a fresh page."""
 
-    def __init__(self, deck: Deck, fonts: FontCache) -> None:
+    def __init__(self, deck: Deck, fonts: FontCache, browser: Browser | None = None) -> None:
+        """``browser``: share one already running (two sync Playwright instances cannot coexist
+        in a thread); it is then left open on exit."""
         self.deck = deck
         self.fonts = fonts
         self.font_css = fonts.deck_css(deck)
         self._pw: Playwright | None = None
-        self._browser: Browser | None = None
+        self._browser: Browser | None = browser
+        self._shared = browser is not None
 
     def __enter__(self) -> Renderer:
+        if self._shared:
+            return self
         self._pw = sync_playwright().start()
         exe = os.environ.get("DECK2VIDEO_CHROMIUM")
         self._browser = self._pw.chromium.launch(args=CHROMIUM_ARGS, executable_path=exe or None)
@@ -92,6 +97,8 @@ class Renderer:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
+        if self._shared:
+            return
         if self._browser is not None:
             self._browser.close()
         if self._pw is not None:

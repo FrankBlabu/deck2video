@@ -19,9 +19,10 @@ import yaml
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
 from selectolax.lexbor import LexborHTMLParser
 
+from deck2video.bundle import Bundle, Segment, Session, TargetError, resolve_target
 from deck2video.deck import Deck, Slide, element_children
 from deck2video.problems import Problem
-from deck2video.text import find_phrase, phrase_span
+from deck2video.text import find_phrase, phrase_span, words
 
 EFFECTS = ("zoom", "pan", "spotlight", "outline", "pulse", "reveal")
 CAMERA_EFFECTS = ("zoom", "pan")
@@ -299,3 +300,141 @@ def select_slides(deck: Deck, slide_ids: list[str] | None, problems: list[Proble
         if sid not in known:
             problems.append(Problem(where="--slides", message=f"no slide {sid!r} in the deck"))
     return [s for s in deck.visible_slides if s.id in slide_ids]
+
+
+# ------------------------------------------------------------------------------- footage
+
+
+def footage_cue_where(segment_id: str, i: int, raw: Any) -> str:
+    at = raw.get("at") if isinstance(raw, dict) else None
+    suffix = f" (at {at!r})" if isinstance(at, str) else ""
+    return f"cues/{segment_id}.yaml #{i + 1}{suffix}"
+
+
+def validate_footage_cues(
+    path: Path, segment_id: str, note_words: list[str], session: Session, segment: Segment | None
+) -> tuple[list[ResolvedCue], list[Problem]]:
+    """Cues on recorded footage: the same closed effect set, but ``target`` names an event or an
+    element of the timeline (``event:<id>[@<action>]``, ``element:<name>@<waypoint>``).
+
+    ``note_words`` are the words of the narration the anchors point into; ``segment`` (when
+    given) is the footage range an ``event:`` target must lie in.
+    """
+    where = f"cues/{segment_id}.yaml"
+    problems: list[Problem] = []
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        return [], [Problem(where=where, message=f"invalid YAML: {exc}")]
+    if raw is None:
+        return [], []
+    if not isinstance(raw, list):
+        return [], [Problem(where=where, message="must be a list of cues")]
+    resolved: list[ResolvedCue] = []
+    for i, item in enumerate(raw):
+        cw = footage_cue_where(segment_id, i, item)
+        if not isinstance(item, dict):
+            problems.append(Problem(where=cw, message="a cue must be a mapping"))
+            continue
+        effect = item.get("effect")
+        if effect not in EFFECTS:
+            problems.append(
+                Problem(where=cw, message=f"effect {effect!r} is not one of {', '.join(EFFECTS)}")
+            )
+            continue
+        if effect == "reveal":
+            problems.append(
+                Problem(
+                    where=cw,
+                    message="reveal is not available on recorded footage (there are no child elements)",
+                )
+            )
+            continue
+        try:
+            cue = _CueList.model_validate({"cues": [item]}).cues[0]
+        except ValidationError as exc:
+            problems.extend(Problem(where=cw, message=m) for m in _format_validation(exc))
+            continue
+        ok = True
+        hits = find_phrase(note_words, cue.at)
+        if len(hits) != 1:
+            ok = False
+            problems.append(
+                Problem(
+                    where=cw,
+                    message=(
+                        "anchor phrase does not occur in the narration"
+                        if not hits
+                        else f"anchor phrase occurs {len(hits)} times in the narration; make it unique"
+                    ),
+                )
+            )
+        try:
+            _, event = resolve_target(session, cue.target)
+        except TargetError as exc:
+            ok = False
+            problems.append(Problem(where=cw, message=str(exc)))
+        else:
+            if (
+                event is not None
+                and segment is not None
+                and not segment.start_ms
+                <= event.time_ms
+                < max(segment.end_ms, segment.start_ms + 1)
+            ):
+                ok = False
+                problems.append(
+                    Problem(
+                        where=cw,
+                        message=(
+                            f"target {cue.target!r} happens at {event.time_ms} ms, outside "
+                            f"segment {segment_id!r} ({segment.start_ms}-{segment.end_ms} ms)"
+                        ),
+                    )
+                )
+        if ok:
+            start, end = phrase_span(note_words, hits[0], cue.at)
+            resolved.append(
+                ResolvedCue(slide_id=segment_id, index=i, cue=cue, word_start=start, word_end=end)
+            )
+    resolved.sort(key=lambda r: (r.word_start, r.index))
+    return resolved, problems
+
+
+def check_bundle_cues(
+    bundle: Bundle, cues_dir: Path
+) -> tuple[dict[str, list[ResolvedCue]], list[Problem]]:
+    """Validate ``<cues_dir>/<segment id>.yaml`` for every narration segment of the bundle."""
+    problems: list[Problem] = []
+    owners: dict[str, list[tuple[Session, Segment]]] = {}
+    for session in bundle.sessions:
+        for seg in session.segments():
+            owners.setdefault(seg.id, []).append((session, seg))
+    if cues_dir.is_dir():
+        for path in sorted(cues_dir.glob("*.yaml")):
+            if path.stem not in owners:
+                problems.append(
+                    Problem(
+                        where=f"cues/{path.name}",
+                        message=f"no narration segment {path.stem!r} in the bundle",
+                    )
+                )
+    out: dict[str, list[ResolvedCue]] = {}
+    for seg_id, found in owners.items():
+        path = cues_dir / f"{seg_id}.yaml"
+        if not path.is_file():
+            out[seg_id] = []
+            continue
+        if len(found) > 1:
+            problems.append(
+                Problem(
+                    where=f"cues/{seg_id}.yaml",
+                    message=f"segment id {seg_id!r} occurs in {len(found)} sessions; cues need a unique id",
+                )
+            )
+            continue
+        session, seg = found[0]
+        cues, cue_problems = validate_footage_cues(path, seg_id, words(seg.text), session, seg)
+        out[seg_id] = cues
+        problems.extend(cue_problems)
+    return out, problems

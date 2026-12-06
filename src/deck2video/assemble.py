@@ -135,9 +135,12 @@ def concat_audio(parts: list[Path], out: Path) -> None:
 
 
 def concat(segments: list[Path], audio: list[Path], out: Path, workdir: Path) -> None:
-    """Join video segments (stream copy) and mux the joined audio as AAC."""
-    if not segments or len(segments) != len(audio):
-        raise MediaError("need one audio part per video segment")
+    """Join video segments (stream copy) and mux the joined audio parts as AAC.
+
+    A slide is one segment with one audio part; a clip of footage is many segments with one.
+    """
+    if not segments or not audio:
+        raise MediaError("need video segments and audio to join")
     workdir.mkdir(parents=True, exist_ok=True)
     listing = workdir / "segments.txt"
     listing.write_text(

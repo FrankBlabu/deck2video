@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://horizon.invalid/schemas/narration-bundle/2",
+  "title": "Horizon narration bundle timeline",
+  "description": "timeline.json of a narration bundle (build/narration-bundles/<demo>/): the only contract between Horizon and a narrated-video renderer. Versioned by schema_version; a breaking change raises it. All times are milliseconds on the session's recording (0 = its first frame); boxes and pointers are pixels of that recording, origin top-left.",
+  "type": "object",
+  "required": ["schema_version", "demo", "name", "provenance", "capture", "inputs_digest", "sessions"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 2 },
+    "demo": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "provenance": {
+      "description": "The stamp of the headed run the bundle was produced from.",
+      "type": "object",
+      "required": ["commit_sha", "dirty", "branch", "run_kind", "captured_at", "capture"],
+      "additionalProperties": false,
+      "properties": {
+        "commit_sha": { "type": "string", "minLength": 1 },
+        "dirty": { "const": false },
+        "branch": { "type": "string", "minLength": 1 },
+        "run_kind": { "enum": ["manual", "headed"] },
+        "captured_at": { "type": "string", "minLength": 1 },
+        "capture": { "$ref": "#/$defs/capture" }
+      }
+    },
+    "capture": { "$ref": "#/$defs/capture" },
+    "inputs_digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "sessions": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/session" }
+    }
+  },
+  "$defs": {
+    "capture": {
+      "description": "The declared capture size the recording has (CSS px at the device scale factor) and the screen it was drawn on.",
+      "type": "object",
+      "required": ["width", "height", "device_scale_factor", "display"],
+      "additionalProperties": false,
+      "properties": {
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "device_scale_factor": { "type": "number", "minimum": 1 },
+        "display": { "const": "virtual" }
+      }
+    },
+    "rect": {
+      "type": "object",
+      "required": ["x", "y", "width", "height"],
+      "additionalProperties": false,
+      "properties": {
+        "x": { "type": "integer" },
+        "y": { "type": "integer" },
+        "width": { "type": "integer", "minimum": 0 },
+        "height": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "box": {
+      "type": ["object", "null"],
+      "required": ["x", "y", "width", "height"],
+      "additionalProperties": false,
+      "properties": {
+        "x": { "type": "integer" },
+        "y": { "type": "integer" },
+        "width": { "type": "integer", "minimum": 0 },
+        "height": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "session": {
+      "type": "object",
+      "required": ["index", "recording", "width", "height", "origin", "waypoints", "events", "narration"],
+      "additionalProperties": false,
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "recording": { "description": "File name beside timeline.json.", "type": "string", "pattern": "^session-[0-9]+\\.webm$" },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "origin": { "enum": ["first-frame", "session-start"] },
+        "waypoints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "title", "caption", "start_ms", "end_ms", "elements"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "title": { "type": "string" },
+              "caption": { "type": "string" },
+              "start_ms": { "type": "integer" },
+              "end_ms": { "type": "integer" },
+              "elements": {
+                "description": "The elements the 3D view shows at the waypoint's end (end_ms), sorted by name: the display name as the explorer shows it, the element role, and the projection of its bounding box clipped to the view. An element hidden behind another or outside the view is not listed. A cue names one as `element:<name>@<waypoint id>`; it must resolve to exactly one entry.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["name", "role", "box"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": { "type": "string", "minLength": 1 },
+                    "role": { "type": "string" },
+                    "box": { "$ref": "#/$defs/rect" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "events": {
+          "description": "Every dialog, gesture and command event of the session, in time order.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind", "id", "action", "waypoint_id", "time_ms", "box", "caption"],
+            "additionalProperties": false,
+            "properties": {
+              "kind": { "enum": ["dialog", "gesture", "command"] },
+              "id": { "description": "Stable across runs. Dialog and gesture ids as in the run journal; a command is `command:<command id>`.", "type": "string", "minLength": 1 },
+              "action": { "type": "string", "minLength": 1 },
+              "waypoint_id": { "type": ["string", "null"] },
+              "time_ms": { "type": "integer" },
+              "box": { "$ref": "#/$defs/box" },
+              "caption": { "type": "string" },
+              "label": { "type": "string" },
+              "value": { "type": "string" },
+              "title": { "type": "string" },
+              "field_id": { "type": "string" },
+              "panel_id": { "type": "string" },
+              "target": { "type": "string" },
+              "pointer": {
+                "type": "object",
+                "required": ["x", "y"],
+                "additionalProperties": false,
+                "properties": { "x": { "type": "integer" }, "y": { "type": "integer" } }
+              }
+            }
+          }
+        },
+        "narration": {
+          "description": "What is said, in time order: a waypoint's own words at its start, then each beat at its event.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["waypoint_id", "kind", "at_ms", "text"],
+            "additionalProperties": false,
+            "properties": {
+              "waypoint_id": { "type": "string", "minLength": 1 },
+              "kind": { "enum": ["waypoint", "beat"] },
+              "at_ms": { "type": "integer" },
+              "text": { "type": "string", "minLength": 1 },
+              "anchor": { "description": "A beat only: the anchor as written in NARRATIVE.md.", "type": "string" },
+              "event_id": { "description": "A beat only: the id of the event it is anchored to.", "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

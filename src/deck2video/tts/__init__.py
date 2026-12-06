@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from deck2video.tts.base import (
+    Context,
     Narration,
     NarrationCache,
     Synthesis,
@@ -46,6 +47,7 @@ def get_adapter(
 
 __all__ = [
     "ADAPTERS",
+    "Context",
     "ElevenLabsAdapter",
     "FakeAdapter",
     "LocalAdapter",

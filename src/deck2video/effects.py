@@ -16,16 +16,21 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel
 
 from deck2video.clock import FPS
 from deck2video.cues import Outline, Pan, Pulse, ResolvedCue, Reveal, Spotlight, Zoom
-from deck2video.render import SlidePage
 from deck2video.tts import Word
 
 Phase = Literal["pending", "in", "hold", "out", "done"]
+
+
+class PageLike(Protocol):
+    """What the runner needs of a page: a slide in Chromium, or recorded footage in Chromium."""
+
+    def evaluate(self, script: str, arg: Any = None) -> Any: ...
 
 
 class ScheduledCue(BaseModel):
@@ -140,14 +145,16 @@ def _r(v: float) -> float:
 class EffectsRunner:
     """Overlay hook for :func:`deck2video.clock.render_frames`; records the timeline."""
 
-    def __init__(self, page: SlidePage, cues: list[ScheduledCue], fps: int = FPS) -> None:
+    def __init__(self, page: PageLike | None, cues: list[ScheduledCue], fps: int = FPS) -> None:
+        """``page`` may be ``None`` while only :meth:`state` is used (footage plans its frames
+        before it opens a browser); set ``runner.page`` before calling the runner."""
         self.page = page
         self.cues = cues
         self.fps = fps
         self.frames: list[TimelineFrame] = []
         self._last_signature: str | None = None
         for sc in cues:
-            if isinstance(sc.resolved.cue, Reveal):
+            if page is not None and isinstance(sc.resolved.cue, Reveal):
                 sc.children = int(
                     page.evaluate(
                         """sel => [...document.querySelector('#d2v-camera > section')
@@ -252,6 +259,7 @@ class EffectsRunner:
     def __call__(self, i: int, t_ms: float) -> bool:
         t = t_ms / 1000
         state, frames = self.state(t)
+        assert self.page is not None, "the runner needs a page to draw"
         result = self.page.evaluate("s => window.__d2vfx.apply(s)", state)
         boxes = result["boxes"]
         for f in frames:

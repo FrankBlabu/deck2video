@@ -86,14 +86,32 @@ def alignment_to_words(
     return out
 
 
+class Context(BaseModel):
+    """The text around a request, so intonation carries over between neighbouring requests.
+
+    Only sent to adapters that set ``accepts_context`` (and part of the cache key only then).
+    """
+
+    previous_text: str | None = None
+    next_text: str | None = None
+
+
 class NarrationCache:
     """Narrations stored by a hash of (text, adapter identity): reruns cost no API calls."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
 
-    def key(self, adapter: TTSAdapter, text: str, slide_id: str | None = None) -> str:
+    def key(
+        self,
+        adapter: TTSAdapter,
+        text: str,
+        slide_id: str | None = None,
+        context: Context | None = None,
+    ) -> str:
         identity = adapter.identity()
+        if context is not None and getattr(adapter, "accepts_context", False):
+            identity = {**identity, "context": context.model_dump()}
         per_slide = getattr(adapter, "slide_identity", None)
         if per_slide is not None:
             identity = {**identity, "slide": per_slide(slide_id)}
@@ -104,15 +122,27 @@ class NarrationCache:
         return hashlib.sha256(payload.encode()).hexdigest()[:24]
 
     def narrate(
-        self, adapter: TTSAdapter, text: str, slide_id: str | None = None
+        self,
+        adapter: TTSAdapter,
+        text: str,
+        slide_id: str | None = None,
+        context: Context | None = None,
     ) -> tuple[Narration, bool]:
         """Return the narration and whether it came from the cache."""
         text = normalize_text(text)
-        folder = self.root / self.key(adapter, text, slide_id)
+        folder = self.root / self.key(adapter, text, slide_id, context)
         meta = folder / "narration.json"
         if meta.is_file():
             return Narration.model_validate_json(meta.read_text(encoding="utf-8")), True
-        result = adapter.synthesize(text, slide_id)
+        if context is not None and getattr(adapter, "accepts_context", False):
+            result = adapter.synthesize(  # type: ignore[call-arg]
+                text,
+                slide_id,
+                previous_text=context.previous_text,
+                next_text=context.next_text,
+            )
+        else:
+            result = adapter.synthesize(text, slide_id)
         expected = words(text)
         got = [w.text for w in result.words]
         if got != expected:
