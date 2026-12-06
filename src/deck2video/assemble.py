@@ -160,3 +160,50 @@ def concat(segments: list[Path], audio: list[Path], out: Path, workdir: Path) ->
         ]
     )  # fmt: skip
     tmp.replace(out)
+
+
+def first_frame(segment: Path, out: Path) -> Path:
+    """The first frame of a video segment as a PNG."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    run([tool("ffmpeg"), "-v", "error", "-y", "-i", str(segment), "-frames:v", "1", str(out)])
+    return out
+
+
+def segment_frames(segment: Path) -> int:
+    """Number of frames of a video-only segment."""
+    out = run(
+        [
+            tool("ffprobe"), "-v", "error", "-count_frames", "-select_streams", "v:0",
+            "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(segment),
+        ]
+    )  # fmt: skip
+    return int(out.decode().strip())
+
+
+def dissolve_tail(
+    segment: Path, still: Path, n: int, out: Path, quality: Quality | None = None
+) -> Path:
+    """``segment`` with its last ``n`` frames dissolving into ``still`` (the next item's first
+    frame). The length is unchanged, so the audio stays in step."""
+    quality = quality or Quality()
+    total = segment_frames(segment)
+    n = min(n, total)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".part.mp4")
+    w = f"if(lt(N,{total - n}),0,(N-{total - n}+1)/({n}+1))"
+    run(
+        [
+            tool("ffmpeg"), "-v", "error", "-y", "-i", str(segment),
+            "-loop", "1", "-framerate", str(FPS), "-i", str(still),
+            "-filter_complex",
+            f"[1:v]scale={WIDTH}:{HEIGHT}:flags=bicubic,format=yuv420p[b];"
+            f"[0:v]format=yuv420p[a];[a][b]blend=all_expr='A*(1-({w}))+B*({w})':shortest=1,"
+            "format=yuv420p[o]",
+            "-map", "[o]", "-frames:v", str(total), "-r", str(FPS),
+            "-c:v", "libx264", "-preset", quality.preset, "-crf", str(quality.crf),
+            "-g", str(FPS * 2), "-threads", "1", "-flags:v", "+bitexact",
+            "-an", *BITEXACT, "-movflags", "+faststart", str(tmp),
+        ]
+    )  # fmt: skip
+    tmp.replace(out)
+    return out

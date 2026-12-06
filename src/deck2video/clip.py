@@ -33,12 +33,13 @@ from deck2video.effects import (
 from deck2video.footage import (
     FootagePage,
     LazyRenderer,
+    Mix,
     decode_span,
     encode_span,
     recording_duration,
 )
 from deck2video.media import SAMPLE_RATE, MediaError
-from deck2video.overlays import FrameOverlays, Item, OverlayTrack
+from deck2video.overlays import OVERLAY_KINDS, FrameOverlays, Item, OverlayTrack
 from deck2video.retime import Chunk, IdleCut, Params, PieceInfo, Plan, plan_clip
 from deck2video.tts import Word
 
@@ -76,6 +77,8 @@ class ClipInput(BaseModel):
     params: Params = Params()
     chapter: str | None = None
     """A small chip drawn over every frame (never part of the footage)."""
+    overlays: list[str] = list(OVERLAY_KINDS)
+    """Which overlays are drawn (the chapter chip is switched off by leaving ``chapter`` out)."""
 
 
 class ClipFrame(BaseModel):
@@ -198,16 +201,20 @@ class _Run(BaseModel):
     first: int
     frames: int
     fx: bool
+    mix: Mix | None = None
 
 
 def _runs(plan: Plan, fx: list[bool]) -> list[_Run]:
     """Split the plan's spans into runs of frames that need the browser or do not."""
     out: list[_Run] = []
     for s in plan.spans:
+        edge = s.frames - s.mix if s.mix else s.frames  # the dissolve starts here
         j = 0
         while j < s.frames:
             k = j
-            while k < s.frames and fx[s.start + k] == fx[s.start + j]:
+            while (
+                k < s.frames and fx[s.start + k] == fx[s.start + j] and (k >= edge) == (j >= edge)
+            ):
                 k += 1
             out.append(
                 _Run(
@@ -217,6 +224,7 @@ def _runs(plan: Plan, fx: list[bool]) -> list[_Run]:
                     first=s.start + j,
                     frames=k - j,
                     fx=fx[s.start + j],
+                    mix=Mix(src_ms=s.mix_src_ms, n=s.mix, offset=j - edge) if j >= edge else None,
                 )
             )
             j = k
@@ -239,7 +247,7 @@ def render_clip(
         session.events,
         clip.params,
     )
-    track = OverlayTrack(plan, session.events, session.width)
+    track = OverlayTrack(plan, session.events, session.width, clip.overlays)
     runner = EffectsRunner(None, _scheduled(plan, chunks))
     src = plan.frame_src()
     overlays: list[FrameOverlays] = []
@@ -284,6 +292,7 @@ def render_clip(
                     frames=run.frames,
                     quality=quality,
                     overlay=chapter_png,
+                    mix=run.mix,
                 )
             else:
                 if page is None:
@@ -298,6 +307,7 @@ def render_clip(
                     src_ms=run.src_ms,
                     speed=run.speed,
                     frames=run.frames,
+                    mix=run.mix,
                 )
                 encode_segment(
                     _compose(page, runner, plan, overlays, run, folder, camera, boxes),
@@ -414,6 +424,7 @@ def clip_key(clip: ClipInput, quality: Quality) -> str:
         "chunks": chunks,
         "params": clip.params.model_dump(),
         "chapter": clip.chapter,
+        "overlays": clip.overlays,
         "quality": quality.model_dump(),
         "fps": FPS,
     }

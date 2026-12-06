@@ -46,6 +46,21 @@ GROUP_EXTRA = 0.3
 """Extra dwell (s) for each further field commit in a grouped hold."""
 
 
+class ShotSpec(BaseModel):
+    """One shot of a cut clip: a stretch of the recording at constant speed, at most 1x."""
+
+    start_ms: int
+    length_ms: int
+    """Footage the shot covers."""
+    speed: float = Field(default=1.0, gt=0, le=1)
+    hold_ms: int = Field(default=0, ge=0)
+    """Milliseconds the shot's last frame is held after it."""
+
+    @property
+    def frames(self) -> int:
+        return max(1, round(self.length_ms * FPS / 1000 / self.speed))
+
+
 class Params(BaseModel):
     cap: float = Field(default=4.0, ge=1, le=16)
     timelapse_above: float = 1.5
@@ -63,6 +78,13 @@ class Params(BaseModel):
     """Cut stretches without an event longer than this many seconds (``None`` = keep all)."""
     keep_idle: float = 1.0
     """Seconds kept on each side of an idle cut."""
+    shots: list[ShotSpec] = []
+    """Cut shots (a reel clip's ``shots``): when set, they replace the retime. The footage is
+    cut, never sped up, and ``cap``, ``skip_idle`` and ``hold`` do not apply."""
+    join: Literal["dip", "cross"] = "dip"
+    """How shots are joined: a dip through black or a dissolve."""
+    join_fade: float = 0.3
+    """Seconds a join lasts."""
 
 
 CUT_DIP = 0.25
@@ -118,6 +140,9 @@ class Span(BaseModel):
     """Index of the chunk's piece (-1 for lead/tail and unnarrated footage)."""
     start: int = 0
     """Output frame of the span's first frame."""
+    mix: int = 0
+    """The span's last ``mix`` frames dissolve into the frame at ``mix_src_ms`` (a cross join)."""
+    mix_src_ms: float = 0.0
 
     def src_at(self, offset: int) -> float:
         if self.kind == "hold":
@@ -152,6 +177,8 @@ class Plan(BaseModel):
     """Output frame after the dwell hold of each event's group."""
     params: Params
     cuts: list[IdleCut] = []
+    joins: list[int] = []
+    """Output frame of each join between shots."""
 
     def frame_src(self) -> list[tuple[float, Literal["play", "hold"], float]]:
         """Per output frame: source time (ms), mode and speed."""
@@ -174,6 +201,11 @@ class Plan(BaseModel):
         for cut in self.cuts:
             if abs(i - cut.frame) < half:
                 black = max(black, 1 - abs(i - cut.frame) / half)
+        if self.params.join == "dip" and self.params.join_fade > 0:
+            half = max(1, round(self.params.join_fade * self.fps / 2))
+            for join in self.joins:
+                if abs(i - join) < half:
+                    black = max(black, 1 - abs(i - join) / half)
         return round(min(1.0, black), 4)
 
     def idle_label(self, i: int) -> str | None:
@@ -266,6 +298,8 @@ def plan_clip(
     mapped back to recording time.
     """
     params = params or Params()
+    if params.shots:
+        return plan_shots(chunks, events, params)
     if params.skip_idle is None:
         return _plan(start_ms, end_ms, chunks, events, params)
     cuts = idle_cuts(events, start_ms, end_ms, params.skip_idle, params.keep_idle)
@@ -322,6 +356,110 @@ def plan_clip(
             "pieces": pieces,
             "cuts": [c.model_copy(update={"frame": f}) for f, c in frames],
         }
+    )
+
+
+def plan_shots(chunks: list[Chunk], events: list[Event], params: Params) -> Plan:
+    """Plan a clip of cut shots: they play in order, joined by the clip's transition.
+
+    Footage is never sped up. A narration chunk starts on the frame where its anchor event plays
+    (or on the next shot's first frame when the anchor lies in a cut), but never before the
+    previous chunk has ended; if the words outlast the shots the last frame is held.
+    """
+    shots = params.shots
+    chunks = sorted(chunks, key=lambda c: c.anchor_ms)
+    spans: list[Span] = []
+    cursor = 0
+
+    def emit(span: Span) -> Span:
+        nonlocal cursor
+        span.start = cursor
+        spans.append(span)
+        cursor += span.frames
+        return span
+
+    lead = round(params.lead * FPS)
+    if lead > 0:
+        emit(Span(role="lead", kind="hold", frames=lead, src_ms=shots[0].start_ms))
+    windows: list[tuple[ShotSpec, Span]] = []
+    joins: list[int] = []
+    mix = round(params.join_fade * FPS) if params.join == "cross" else 0
+    for k, shot in enumerate(shots):
+        if k:
+            joins.append(cursor)
+        play = emit(
+            Span(
+                role="piece",
+                kind="play",
+                frames=shot.frames,
+                src_ms=shot.start_ms,
+                speed=shot.speed,
+            )
+        )
+        windows.append((shot, play))
+        last = play
+        if shot.hold_ms:
+            last = emit(
+                Span(
+                    role="piece",
+                    kind="hold",
+                    frames=max(1, round(shot.hold_ms * FPS / 1000)),
+                    src_ms=_last_src([play], 0),
+                )
+            )
+        if mix and k + 1 < len(shots):
+            last.mix = min(mix, last.frames)
+            last.mix_src_ms = shots[k + 1].start_ms
+
+    def frame_of(t: int) -> int | None:
+        for shot, play in windows:
+            if shot.start_ms <= t < shot.start_ms + shot.length_ms:
+                return play.start + int((t - shot.start_ms) * FPS / (1000 * shot.speed))
+        return None
+
+    def first_frame_after(t: int) -> int | None:
+        return next((p.start for s, p in windows if s.start_ms >= t), None)
+
+    pieces: list[PieceInfo] = []
+    ends = 0
+    for c in chunks:
+        at = frame_of(c.anchor_ms)
+        if at is None:
+            at = first_frame_after(c.anchor_ms)
+        start = max(lead if at is None else at, ends)
+        ends = start + c.frames
+        pieces.append(
+            PieceInfo(
+                start=start,
+                frames=c.frames,
+                speed=1.0,
+                src_start_ms=c.anchor_ms,
+                src_end_ms=c.anchor_ms,
+                chunk_frames=c.frames,
+                held_frames=0,
+            )
+        )
+    last_src = _last_src(spans, shots[0].start_ms)
+    if ends > cursor:
+        emit(Span(role="piece", kind="hold", frames=ends - cursor, src_ms=last_src))
+    emit(Span(role="tail", kind="hold", frames=round(params.tail * FPS), src_ms=last_src))
+
+    event_frames: dict[int, int] = {}
+    hold_ends: dict[int, int] = {}
+    shown = max(1, round(params.dwell * FPS))
+    for i, e in enumerate(events):
+        f = frame_of(e.time_ms)
+        if f is not None:
+            event_frames[i] = f
+            hold_ends[i] = f + shown
+    return Plan(
+        total=cursor,
+        spans=[s for s in spans if s.frames > 0],
+        pieces=pieces,
+        event_frames=event_frames,
+        hold_ends=hold_ends,
+        params=params,
+        joins=joins,
     )
 
 

@@ -290,3 +290,84 @@ def test_beat_policy_projects_shorter_than_hold_all(tmp_path: Path) -> None:
 def test_unknown_hold_policy_is_rejected(tmp_path: Path) -> None:
     root = make_reel(tmp_path, clip(hold="sometimes"))
     assert problems(root)
+
+
+# --------------------------------------------------------------------------- shots and overlays
+
+
+def shots_clip(shots: str, **kw: str) -> str:
+    return clip(**kw) + "    shots:\n" + shots
+
+
+GOOD_SHOTS = (
+    "      - {at: 'gesture:menu', length: 1500}\n"
+    "      - {at: 'dialog:method@opened', offset: -200, length: 1500, slow: 0.5, hold_last: 400}\n"
+)
+
+
+def test_shots_load_and_project_from_the_shots(tmp_path: Path) -> None:
+    root = make_reel(tmp_path, shots_clip(GOOD_SHOTS))
+    reel, found = load_reel(root)
+    assert reel is not None, found
+    (item,) = reel.clips
+    assert [(s.start_ms, s.length_ms, s.speed, s.hold_ms) for s in item.shots] == [
+        (1000, 1500, 1.0, 0),
+        (5300, 1500, 0.5, 400),
+    ]
+    (row,) = project(reel)
+    assert row.footage == 3.0
+    assert row.low == row.high  # shots never speed up: no cap, no range
+    assert cuts_of(item) == []
+
+
+def test_a_reel_without_shots_has_none(tmp_path: Path) -> None:
+    reel, _ = load_reel(make_reel(tmp_path, clip()))
+    assert reel is not None
+    assert reel.clips[0].shots == []
+    assert reel.clips[0].overlays == ["cursor", "fields", "captions", "speed", "idle", "chapter"]
+
+
+@pytest.mark.parametrize(
+    ("shots", "message"),
+    [
+        ("      - {at: 'gesture:nope', length: 500}\n", "no such event or waypoint"),
+        ("      - {at: 'gesture:menu', offset: -1500, length: 500}\n", "outside the clip's range"),
+        ("      - {at: 'gesture:menu', length: 20000}\n", "outside the clip's range"),
+        (
+            "      - {at: 'dialog:method@opened', length: 500}\n"
+            "      - {at: 'gesture:menu', length: 500}\n",
+            "before the previous shot ends",
+        ),
+        ("      - {at: 'gesture:menu', length: 500, slow: 2}\n", "slow"),
+    ],
+)
+def test_shot_errors(tmp_path: Path, shots: str, message: str) -> None:
+    found = problems(make_reel(tmp_path, shots_clip(shots)))
+    assert any(message in p for p in found), found
+
+
+def test_a_beat_must_lie_inside_a_shot(tmp_path: Path) -> None:
+    shots = "      - {at: 'gesture:menu', length: 1500}\n"
+    found = problems(make_reel(tmp_path, shots_clip(shots)))
+    assert any("footage the shots cut" in p for p in found), found
+
+
+def test_overlays_setting_and_item_override(tmp_path: Path) -> None:
+    root = make_reel(
+        tmp_path,
+        clip()
+        + clip(overlays="none")
+        + "    overlays: [cursor, chapter]\n".replace("    ov", "    ov"),
+        header="overlays: none\nfade_mode: cross\n",
+    )
+    reel, found = load_reel(root)
+    assert reel is not None, found
+    first, second = reel.clips
+    assert first.overlays == []
+    assert second.overlays == ["cursor", "chapter"]
+    assert reel.file.fade_mode == "cross"
+
+
+def test_unknown_overlay_is_rejected(tmp_path: Path) -> None:
+    found = problems(make_reel(tmp_path, clip(), header="overlays: [sparkles]\n"))
+    assert any("overlays" in p for p in found), found

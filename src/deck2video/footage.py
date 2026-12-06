@@ -21,6 +21,7 @@ from types import TracebackType
 from typing import Any, Literal
 
 from playwright.sync_api import Browser, Page, Playwright, Route, sync_playwright
+from pydantic import BaseModel
 
 from deck2video.assemble import BITEXACT, HEIGHT, WIDTH, Quality
 from deck2video.clock import FPS
@@ -75,6 +76,25 @@ def _input(recording: Path, src_ms: float) -> list[str]:
     return ["-ss", f"{seek / 1000:.3f}", "-i", str(recording)]
 
 
+class Mix(BaseModel):
+    """A dissolve inside a span: its frames blend into the frame at ``src_ms`` (a cross join)."""
+
+    src_ms: float
+    n: int
+    """Frames of the whole dissolve."""
+    offset: int
+    """Frames of the dissolve already played before this span's first frame."""
+
+
+def _mixed(chain: str, frames: int, mix: Mix) -> str:
+    """The span's chain with ``mix`` blended on top, from input 1 (a held frame)."""
+    w = f"(N+{mix.offset + 1})/{mix.n + 1}"
+    return (
+        f"[0:v]{chain}[a];[1:v]{_chain('hold', 1.0, frames)}[b];"
+        f"[a][b]blend=all_expr='A*(1-{w})+B*{w}'"
+    )
+
+
 def encode_span(
     recording: Path,
     out: Path,
@@ -85,6 +105,7 @@ def encode_span(
     frames: int,
     quality: Quality,
     overlay: Path | None = None,
+    mix: Mix | None = None,
 ) -> None:
     """A plain span: video-only H.264 segment of exactly ``frames`` frames.
 
@@ -93,17 +114,25 @@ def encode_span(
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".part.mp4")
     chain = _chain(kind, speed, frames)
-    if overlay is None:
+    inputs = _input(recording, src_ms)
+    if mix is not None:
+        inputs += _input(recording, mix.src_ms)
+    if overlay is None and mix is None:
         graph = ["-vf", f"{chain},format=yuv420p"]
     else:
-        graph = [
-            "-i", str(overlay), "-filter_complex",
-            f"[0:v]{chain}[v];[v][1:v]overlay=0:0:eof_action=repeat,format=yuv420p[o]",
-            "-map", "[o]",
-        ]  # fmt: skip
+        base = _mixed(chain, frames, mix) if mix is not None else f"[0:v]{chain}"
+        if overlay is None:
+            graph = ["-filter_complex", f"{base},format=yuv420p[o]", "-map", "[o]"]
+        else:
+            n = 2 if mix is not None else 1
+            graph = [
+                "-i", str(overlay), "-filter_complex",
+                f"{base}[v];[v][{n}:v]overlay=0:0:eof_action=repeat,format=yuv420p[o]",
+                "-map", "[o]",
+            ]  # fmt: skip
     run(
         [
-            tool("ffmpeg"), "-v", "error", "-y", *_input(recording, src_ms),
+            tool("ffmpeg"), "-v", "error", "-y", *inputs,
             *graph,
             "-frames:v", str(frames), "-r", str(FPS), "-fps_mode", "cfr",
             "-c:v", "libx264", "-preset", quality.preset, "-crf", str(quality.crf),
@@ -122,15 +151,22 @@ def decode_span(
     src_ms: float,
     speed: float,
     frames: int,
+    mix: Mix | None = None,
 ) -> list[Path]:
     """The span's frames as PNG files ``folder/000001.png`` ... (for the browser)."""
     if folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True)
+    chain = _chain(kind, speed, frames)
+    if mix is None:
+        inputs, graph = _input(recording, src_ms), ["-vf", chain]
+    else:
+        inputs = [*_input(recording, src_ms), *_input(recording, mix.src_ms)]
+        graph = ["-filter_complex", f"{_mixed(chain, frames, mix)}[o]", "-map", "[o]"]
     run(
         [
-            tool("ffmpeg"), "-v", "error", "-y", *_input(recording, src_ms),
-            "-vf", _chain(kind, speed, frames),
+            tool("ffmpeg"), "-v", "error", "-y", *inputs,
+            *graph,
             "-frames:v", str(frames), "-r", str(FPS), "-fps_mode", "cfr",
             "-compression_level", "1", "-threads", "1", "-an", str(folder / "%06d.png"),
         ]
