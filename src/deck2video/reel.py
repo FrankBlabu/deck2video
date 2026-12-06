@@ -78,6 +78,7 @@ def _skip_idle(value: Any) -> Any:
 
 
 SkipIdle = Annotated[float | Literal[False], BeforeValidator(_skip_idle)]
+HoldPolicy = Literal["beats", "all", "none"]
 
 
 class ReelItem(BaseModel):
@@ -91,6 +92,10 @@ class ReelItem(BaseModel):
     narration: str | None = None
     skip_idle: SkipIdle | None = Field(default=None, ge=0)
     """Override the reel's ``skip_idle`` for this clip (``false`` keeps its idle stretches)."""
+    hold: HoldPolicy | None = None
+    """Override the reel's ``hold`` for this clip."""
+    dwell: float | None = Field(default=None, ge=0)
+    """Override the reel's ``dwell`` for this clip."""
 
 
 class ReelFile(BaseModel):
@@ -103,6 +108,11 @@ class ReelFile(BaseModel):
     """Event-free stretches longer than this (s) are cut openly; ``false`` keeps them."""
     keep_idle: float = Field(default=1.0, ge=0)
     """Seconds kept on each side of a cut."""
+    hold: HoldPolicy = "beats"
+    """What freezes the picture: ``beats`` (only events the narration names), ``all`` (every
+    event) or ``none``. Unheld events still get their cursor and chip."""
+    dwell: float = Field(default=0.7, ge=0)
+    """Seconds a hold lasts (and an unheld event's chip stays)."""
     items: list[ReelItem] = Field(min_length=1)
 
 
@@ -137,6 +147,8 @@ class ClipItem(BaseModel):
     beats: list[Beat]
     skip_idle: float | None = None
     keep_idle: float = 1.0
+    hold: HoldPolicy = "beats"
+    dwell: float = 0.7
 
     @property
     def id(self) -> str:
@@ -291,6 +303,8 @@ def _load_clip(
             beats=beats,
             skip_idle=skip,
             keep_idle=keep,
+            hold=file.hold if item.hold is None else item.hold,
+            dwell=file.dwell if item.dwell is None else item.dwell,
         ),
         [],
     )
@@ -401,6 +415,9 @@ def clip_params(item: ClipItem, reel: Reel, pad: Pad, *, fades: bool = True) -> 
         fade_out=reel.file.fade if fades else 0.0,
         skip_idle=item.skip_idle,
         keep_idle=item.keep_idle,
+        hold=item.hold,
+        dwell=item.dwell,
+        hold_events=[b.event for b in item.beats],
     )
 
 

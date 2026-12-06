@@ -8,8 +8,16 @@ from typing import Any
 
 import pytest
 
+from deck2video.assemble import Pad
 from deck2video.cli import main
-from deck2video.reel import cuts_of, load_reel, mixed_commits_note, project, provenance_text
+from deck2video.reel import (
+    clip_params,
+    cuts_of,
+    load_reel,
+    mixed_commits_note,
+    project,
+    provenance_text,
+)
 from tests.bundles import make_bundle
 
 DECK = Path(__file__).parent / "fixtures" / "deck"
@@ -254,3 +262,31 @@ def test_a_reel_clip_may_start_at_a_waypoint_that_began_before_the_recording(
     assert found == []
     assert reel is not None
     assert reel.clips[0].start_ms == 0
+
+
+def test_hold_policy_defaults_to_beats_and_a_clip_overrides_the_reel(tmp_path: Path) -> None:
+    reel, found = load_reel(make_reel(tmp_path, clip() + clip(hold="all", dwell="1.5")))
+    assert found == []
+    assert reel is not None
+    first, second = reel.clips
+    assert (first.hold, first.dwell) == ("beats", 0.7)
+    assert (second.hold, second.dwell) == ("all", 1.5)
+    reel, _ = load_reel(make_reel(tmp_path, clip(), header="hold: none\ndwell: 0.4\n"))
+    assert reel is not None
+    assert (reel.clips[0].hold, reel.clips[0].dwell) == ("none", 0.4)
+
+
+def test_beat_policy_projects_shorter_than_hold_all(tmp_path: Path) -> None:
+    beats, _ = load_reel(make_reel(tmp_path, clip()))
+    every, _ = load_reel(make_reel(tmp_path, clip(hold="all")))
+    assert beats is not None
+    assert every is not None
+    assert project(beats)[0].low <= project(every)[0].low
+    params = clip_params(beats.clips[0], beats, Pad())
+    assert params.hold == "beats"
+    assert params.hold_events == [b.event for b in beats.clips[0].beats]
+
+
+def test_unknown_hold_policy_is_rejected(tmp_path: Path) -> None:
+    root = make_reel(tmp_path, clip(hold="sometimes"))
+    assert problems(root)

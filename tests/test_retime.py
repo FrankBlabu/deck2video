@@ -120,7 +120,7 @@ def test_every_event_gets_its_dwell_even_when_sped_up() -> None:
     events = [event(1000), event(1200), event(15000)]
     plan = plan_clip(0, 20000, [Chunk(anchor_ms=0, frames=frames(4))], events, Params(dwell=0.7))
     check_invariants(plan, 4)
-    holds = [s for s in plan.spans if s.role == "piece" and s.kind == "hold"]
+    holds = [s for s in plan.spans if s.role == "piece" and s.kind == "hold" and s.frames > 5]
     assert len([h for h in holds if h.frames == frames(0.7)]) == 3
     for i in range(3):
         assert plan.hold_ends[i] - plan.event_frames[i] >= frames(0.7)
@@ -245,3 +245,53 @@ def test_a_clip_starting_before_the_recording_clamps() -> None:
     src = [s for s, _, _ in plan.frame_src()]
     assert min(src) >= 0
     assert plan.pieces[0].src_start_ms == 0
+
+
+# ------------------------------------------------------------------------------ hold policy
+
+
+def many_events() -> list[Event]:
+    return [event(1000 * k) for k in range(1, 11)]
+
+
+def test_hold_beats_freezes_only_the_named_events_but_every_event_is_drawn() -> None:
+    events = many_events()
+    chunks = [Chunk(anchor_ms=0, frames=frames(5))]
+    every = plan_clip(0, 11000, chunks, events, Params(hold="all"))
+    beats = plan_clip(0, 11000, chunks, events, Params(hold="beats", hold_events=[2, 6]))
+    check_invariants(beats, 4)
+    holds = [s for s in beats.spans if s.role == "piece" and s.kind == "hold" and s.frames > 5]
+    assert [s.frames for s in holds] == [frames(0.7)] * 2
+    assert beats.total < every.total
+    assert sorted(beats.event_frames) == list(range(10)) == sorted(beats.hold_ends)
+    for i in range(10):
+        assert beats.hold_ends[i] > beats.event_frames[i]
+    # an unheld event keeps its chip for `dwell` seconds while the footage plays on
+    assert beats.hold_ends[0] - beats.event_frames[0] == frames(0.7)
+
+
+def test_hold_all_is_the_default_and_hold_none_holds_nothing() -> None:
+    events = many_events()
+    chunks = [Chunk(anchor_ms=0, frames=frames(20))]
+    default = plan_clip(0, 11000, chunks, events, Params())
+    assert default == plan_clip(0, 11000, chunks, events, Params(hold="all"))
+    none = plan_clip(0, 11000, chunks, events, Params(hold="none"))
+    check_invariants(none, 4)
+    assert none.pieces[0].held_frames == none.pieces[0].frames - round(11000 * FPS / 1000)
+    assert sorted(none.event_frames) == list(range(10))
+
+
+def test_hold_beats_shortens_footage_with_many_unnarrated_events() -> None:
+    events = [event(100 * k) for k in range(1, 400)]
+    every = plan_clip(0, 40000, [], events, Params(hold="all"))
+    beats = plan_clip(0, 40000, [], events, Params(hold="beats", hold_events=[5]))
+    assert beats.total < every.total / 3
+
+
+def test_hold_beats_works_with_idle_cuts() -> None:
+    events = [event(1000), event(2000), event(40000)]
+    params = Params(hold="beats", hold_events=[2], skip_idle=5)
+    plan = plan_clip(0, 41000, [Chunk(anchor_ms=0, frames=frames(6))], events, params)
+    check_invariants(plan, 4)
+    assert len(plan.cuts) == 1
+    assert sorted(plan.event_frames) == [0, 1, 2]
