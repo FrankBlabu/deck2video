@@ -19,14 +19,15 @@ from deck2video.tts.base import Synthesis, TTSError, alignment_to_words
 API = "https://api.elevenlabs.io"
 DEFAULT_VOICE = "JBFqnCBsd6RMkjVDRZzb"
 """ElevenLabs premade voice "George" (warm, British, narration)."""
-DEFAULT_MODEL = "eleven_v3"
-"""Carries the flow of a whole note across sentences far better than eleven_multilingual_v2."""
-MAX_CHARS = {"eleven_v3": 5000, "eleven_multilingual_v2": 10000}
-"""Characters per request; a note is always sent whole, so it must fit."""
-CONTEXT_MODELS = {"eleven_multilingual_v2", "eleven_turbo_v2_5", "eleven_flash_v2_5"}
-"""Models known to take ``previous_text`` / ``next_text``. ``eleven_v3`` is deliberately absent:
-ElevenLabs documents request stitching as unavailable for it and this has not been verified
-against the API, so nothing is sent (see the README)."""
+DEFAULT_MODEL = "eleven_v4"
+"""Word timestamps and ``previous_text`` / ``next_text`` both verified against the API (2026-12)."""
+MAX_CHARS = {"eleven_v3": 5000, "eleven_v4": 100000, "eleven_multilingual_v2": 10000}
+"""Characters per request; a note is always sent whole, so it must fit. ``eleven_v4`` is the 100,000 of the
+models page; 10,001 characters were verified against the API (the 10,000 on the product page is
+wrong), the full limit was not probed."""
+CONTEXT_MODELS = {"eleven_v4", "eleven_multilingual_v2", "eleven_turbo_v2_5", "eleven_flash_v2_5"}
+"""Models that take ``previous_text`` / ``next_text``. ``eleven_v3`` is absent on purpose: the API
+answers 400 ``unsupported_model`` when it gets them."""
 OUTPUT_FORMAT = "mp3_44100_128"
 ADAPTER_VERSION = 1
 

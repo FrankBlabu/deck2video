@@ -266,13 +266,13 @@ items:
 - `check` validates every reference and prints, per item and in total, the footage length and the
   **projected range** with no render: narration at 2.6 words/s plus pads, against the footage at the
   cap (low) and at recorded pace (high). It fails a narration over the model's request limit
-  (`eleven_v3`: 5,000 characters). Mixed commits among the clips are reported, not rejected.
+  (`eleven_v4`: 100,000 characters; `eleven_v3`: 5,000). Mixed commits among the clips are reported, not rejected.
 - `build` cuts each clip at its waypoint boundaries, retimes it as above, renders slides as
   before (same cache) and joins everything in **one voice**: each request carries the text of its
   neighbours (items n−1 and n+1, up to 400 characters) as ElevenLabs `previous_text` /
-  `next_text`. *eleven_v3 is deliberately sent nothing*: ElevenLabs documents request stitching as
-  unavailable for it and this could not be verified against the API; models that take the fields
-  (`eleven_multilingual_v2`, `eleven_turbo_v2_5`, `eleven_flash_v2_5`) get them. No other model is
+  `next_text`. *eleven_v3 is deliberately sent nothing*: the API rejects the fields for it (400
+  `unsupported_model`); models that take them (`eleven_v4`, `eleven_multilingual_v2`,
+  `eleven_turbo_v2_5`, `eleven_flash_v2_5`) get them. No other model is
   substituted silently. Context is part of the narration cache key.
 - `chapter` is a small chip drawn over every frame, never part of the footage (ffmpeg overlays it
   on plain runs, Chromium draws it elsewhere).
@@ -305,7 +305,7 @@ items:
 
 | adapter      | use                                                         |
 |--------------|-------------------------------------------------------------|
-| `elevenlabs` | default. Text-to-speech **with timestamps** (model `eleven_v3`); each note is read in one request, and the character alignment is turned into word timestamps. |
+| `elevenlabs` | default. Text-to-speech **with timestamps** (model `eleven_v4`); each note is read in one request, and the character alignment is turned into word timestamps. |
 | `local`      | [Piper](https://github.com/OHF-Voice/piper1-gpl) neural TTS, offline after a one-time voice download; word timestamps by forced alignment. `pip install 'deck2video[local]'` |
 | `recorded`   | your own recording per slide; word timestamps by forced alignment. `pip install 'deck2video[recorded]'` |
 | `fake`       | offline tones with computed timestamps, for tests, CI and layout work. |
@@ -320,9 +320,10 @@ settings, so a rebuild never pays for the same sentence twice. The API key is re
 
 1. Pick a voice in the ElevenLabs voice library and copy its **voice id**.
 2. Use it for one build with `--voice <id>`, or for all builds with
-   `export ELEVENLABS_VOICE_ID=<id>`. The model is `eleven_v3` unless
+   `export ELEVENLABS_VOICE_ID=<id>`. The model is `eleven_v4` unless
    `--model` / `ELEVENLABS_MODEL_ID` say otherwise (`eleven_multilingual_v2` is the older,
-   less expressive alternative).
+   less expressive alternative). `eleven_v3` still works, but cannot do context stitching and
+   reads at most 5,000 characters.
 3. Prototype on one or two slides (`--slides a,b`) before the whole deck: a changed voice
    re-narrates every slide, which costs ElevenLabs characters.
 
