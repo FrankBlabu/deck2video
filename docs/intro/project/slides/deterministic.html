@@ -1,0 +1,15 @@
+<section id="deterministic" class="light">
+<h2 class="title">Deterministic: the tool is the judge</h2>
+<div class="row">
+<div class="box"><b>An agent may write</b>Notes and cues can come from a person or from an AI.</div>
+<div class="box"><b>The tool decides</b>deck2video validates, renders and reports. It never edits your deck.</div>
+<div class="box"><b>Same in, same out</b>Two builds from the same inputs produce the same frames.</div>
+</div>
+<ul class="list">
+<li>Network is blocked while rendering, fonts are cached locally</li>
+<li>Narration audio is cached: a rebuild costs nothing</li>
+<li>A cue that cannot hit its target is an error, never a guess</li>
+</ul>
+<p class="foot">deck2video</p>
+<aside>The core principle is determinism. A person or an AI agent may write the notes and the cues, but deck2video is the judge: it validates them, renders them and reports. It never modifies your deck. Two builds from the same inputs give the same frames. Network access is blocked during rendering, so a missing font cannot silently shift a line break, and narration audio is cached, so a rebuild costs nothing. A cue that cannot find its target is an error, never a guess.</aside>
+</section>

@@ -1,0 +1,15 @@
+<section id="pipeline" class="light">
+<h2 class="title">From text to video</h2>
+<div class="row" style="margin-top:24px">
+<div class="box"><b>1 Check</b>Every reference is validated. Any problem stops the build.</div>
+<div class="arrow">→</div>
+<div class="box"><b>2 Narrate</b>The notes are spoken. Each word gets a timestamp.</div>
+<div class="arrow">→</div>
+<div class="box"><b>3 Render</b>Chromium draws the slides on a virtual clock.</div>
+<div class="arrow">→</div>
+<div class="box"><b>4 Assemble</b>ffmpeg joins frames and audio into an MP4.</div>
+</div>
+<p class="note">Output: <b>talk.mp4</b>, subtitles (<b>.srt</b>, <b>.vtt</b>) and a <b>timeline.json</b> per slide.</p>
+<p class="foot">deck2video</p>
+<aside>The pipeline has four steps. First, check validates every reference and stops on any problem. Second, the notes are turned into speech, and every word comes back with its own timestamp. Third, headless Chromium draws each slide in its real CSS, on a virtual clock rather than wall time. Fourth, ffmpeg joins frames and audio. You get the video, subtitles, and a timeline file per slide that explains every frame.</aside>
+</section>

@@ -15,6 +15,11 @@ deck/ ──check──▶ notes ──ElevenLabs──▶ audio + word timestam
                                                                    └─▶ build/<id>/timeline.json
 ```
 
+A six-slide introduction to the principles is in [docs/intro](docs/intro): the
+[PDF](docs/intro/deck2video-intro.pdf), its [narration](docs/intro/narration.md), and the deck itself
+(in this tool's own input format, so `deck2video build docs/intro` turns it into a video).
+`python3 docs/intro/make_pdf.py` rebuilds the PDF and the narration text from the slides.
+
 ## Install
 
 Requirements: Python ≥ 3.12, [uv](https://docs.astral.sh/uv/), ffmpeg, and an
