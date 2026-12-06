@@ -65,8 +65,14 @@ def _chain(kind: Literal["play", "hold"], speed: float, frames: int) -> str:
     return f"{head},scale={WIDTH}:{HEIGHT}:flags=bicubic"
 
 
+SEEK_MARGIN_MS = 20
+"""Seek this far before the wanted time: a seek past the last frame decodes nothing, and the
+first frame at or after the seek is then still the frame shown at the wanted time."""
+
+
 def _input(recording: Path, src_ms: float) -> list[str]:
-    return ["-ss", f"{max(0.0, src_ms) / 1000:.3f}", "-i", str(recording)]
+    seek = max(0.0, src_ms - SEEK_MARGIN_MS)
+    return ["-ss", f"{seek / 1000:.3f}", "-i", str(recording)]
 
 
 def encode_span(
@@ -209,6 +215,7 @@ class FootagePage:
     ) -> None:
         self.page = page
         self.folder: Path | None = None
+        self._shown = 0
         self.blocked: list[str] = []
         boxes = "".join(
             f"<div data-d2v-target='{html.escape(name, quote=True)}' style='left:{x}px;top:{y}px;"
@@ -229,7 +236,7 @@ class FootagePage:
             if url == f"{ORIGIN}/":
                 route.fulfill(status=200, content_type="text/html", body=document)
             elif url.startswith(f"{ORIGIN}/f/") and self.folder is not None:
-                path = self.folder / url.rsplit("/", 1)[1]
+                path = self.folder / url.rsplit("/", 1)[1].split("?", 1)[0]
                 if path.is_file():
                     route.fulfill(status=200, content_type="image/png", body=path.read_bytes())
                     return
@@ -248,7 +255,10 @@ class FootagePage:
 
     def show(self, folder: Path, name: str) -> None:
         self.folder = folder
-        self.page.evaluate("url => window.__d2vfootage.load(url)", f"{ORIGIN}/f/{name}")
+        # a fresh URL every time: the browser would otherwise serve an earlier run's frame
+        self._shown += 1
+        url = f"{ORIGIN}/f/{name}?n={self._shown}"
+        self.page.evaluate("url => window.__d2vfootage.load(url)", url)
 
     def marks(self, state: dict[str, Any]) -> None:
         self.page.evaluate("s => window.__d2vfootage.marks(s)", state)

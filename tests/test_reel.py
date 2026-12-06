@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from deck2video.cli import main
-from deck2video.reel import load_reel, mixed_commits_note, project, provenance_text
+from deck2video.reel import cuts_of, load_reel, mixed_commits_note, project, provenance_text
 from tests.bundles import make_bundle
 
 DECK = Path(__file__).parent / "fixtures" / "deck"
@@ -167,3 +168,89 @@ def test_reel_is_never_modified_and_bundles_neither(tmp_path: Path) -> None:
     before = {str(p): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     main(["check", str(root)])
     assert {str(p): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
+
+
+def long_gap(d: dict[str, Any]) -> None:
+    s = d["sessions"][0]
+    s["waypoints"][1]["end_ms"] = 35000
+    s["events"][-1]["time_ms"] = 8000
+    s["events"].append(
+        {
+            "kind": "gesture",
+            "id": "gesture:late",
+            "action": "clicked",
+            "waypoint_id": "set-method",
+            "time_ms": 30000,
+            "box": {"x": 10, "y": 10, "width": 20, "height": 20},
+            "caption": "Late click",
+            "pointer": {"x": 20, "y": 20},
+        }
+    )
+
+
+def gap_reel(tmp_path: Path, header: str = "") -> Path:
+    make_bundle(tmp_path / "bundles" / "gap", edit=long_gap)
+    narration = "Open the menu. [[gesture:late]] A late click."
+    return make_reel(tmp_path, clip("gap", narration=narration), header=header)
+
+
+def test_idle_cuts_are_listed_by_check_and_recorded_in_the_projection(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = gap_reel(tmp_path)
+    reel, found = load_reel(root)
+    assert found == []
+    assert reel is not None
+    (item,) = reel.clips
+    assert item.skip_idle == 5.0
+    cuts = cuts_of(item)
+    assert [(c.from_ms, c.to_ms) for c in cuts] == [(9000, 29000)]
+    assert main(["check", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "idle cut, item 1: 9.0s .. 29.0s of the recording (20.0s removed)" in out
+
+
+def test_skip_idle_false_keeps_the_gap_and_a_clip_can_override(tmp_path: Path) -> None:
+    reel, _ = load_reel(gap_reel(tmp_path, header="skip_idle: false\n"))
+    assert reel is not None
+    assert cuts_of(reel.clips[0]) == []
+    cut_low = project(reel)[0].low
+    reel, _ = load_reel(gap_reel(tmp_path, header="skip_idle: 5\n"))
+    assert reel is not None
+    assert project(reel)[0].low < cut_low, "the projection includes the cuts"
+    reel, _ = load_reel(gap_reel(tmp_path, header="skip_idle: 5\nkeep_idle: 2\n"))
+    assert reel is not None
+    assert [(c.from_ms, c.to_ms) for c in cuts_of(reel.clips[0])] == [(10000, 28000)]
+
+
+def test_clip_level_skip_idle_overrides_the_reel(tmp_path: Path) -> None:
+    make_bundle(tmp_path / "bundles" / "gap", edit=long_gap)
+    items = (
+        "  - bundle: @BUNDLES@/gap\n    from: open-menu\n    to: set-method\n    skip_idle: false\n"
+        "    narration: 'Open the menu.'\n"
+        "  - bundle: @BUNDLES@/gap\n    from: open-menu\n    to: set-method\n"
+        "    narration: 'Open the menu.'\n"
+    )
+    reel, found = load_reel(make_reel(tmp_path, items))
+    assert found == []
+    assert reel is not None
+    assert [len(cuts_of(c)) for c in reel.clips] == [0, 1]
+
+
+def test_skip_idle_true_is_rejected(tmp_path: Path) -> None:
+    root = make_reel(tmp_path, clip(), header="skip_idle: true\n")
+    assert "skip_idle" in problems(root)[0]
+
+
+def test_a_reel_clip_may_start_at_a_waypoint_that_began_before_the_recording(
+    tmp_path: Path,
+) -> None:
+    def edit(d: dict[str, Any]) -> None:
+        d["sessions"][0]["waypoints"][0]["start_ms"] = -2723
+
+    make_bundle(tmp_path / "bundles" / "cold", edit=edit)
+    root = make_reel(tmp_path, clip("cold"))
+    reel, found = load_reel(root)
+    assert found == []
+    assert reel is not None
+    assert reel.clips[0].start_ms == 0

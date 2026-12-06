@@ -83,8 +83,8 @@ def ramp_time(video: Path, frame: int) -> float:
     out = subprocess.run(
         [
             tool("ffmpeg"), "-v", "error", "-i", str(video),
-            "-vf", f"select=eq(n\\,{frame}),crop=40:40:1800:960,scale=1:1",
-            "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-",
+            "-vf", f"select=eq(n\\,{frame}),crop=40:40:1800:960,scale=1:1,format=yuv420p",
+            "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-",
         ],
         capture_output=True,
         check=True,

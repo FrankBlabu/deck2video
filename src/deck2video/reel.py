@@ -31,10 +31,10 @@ import re
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
 
 from deck2video import __version__
 from deck2video.assemble import Pad, Quality, concat
@@ -55,7 +55,7 @@ from deck2video.fonts import FontCache, default_cache_root
 from deck2video.footage import LazyRenderer
 from deck2video.problems import DeckError, Problem
 from deck2video.render import Renderer
-from deck2video.retime import Chunk, Params, plan_clip
+from deck2video.retime import Chunk, IdleCut, Params, idle_cuts, plan_clip
 from deck2video.subtitles import Caption, captions, write_srt, write_vtt
 from deck2video.text import normalize_text, words
 from deck2video.tts import Context, NarrationCache, TTSAdapter, Word, get_adapter
@@ -71,6 +71,15 @@ BEAT = re.compile(r"\[\[([^\[\]]+)\]\]")
 Log = Callable[[str], None]
 
 
+def _skip_idle(value: Any) -> Any:
+    if value is True:
+        raise ValueError("a number of seconds, or false to keep every idle stretch")
+    return value
+
+
+SkipIdle = Annotated[float | Literal[False], BeforeValidator(_skip_idle)]
+
+
 class ReelItem(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -80,6 +89,8 @@ class ReelItem(BaseModel):
     to: str | None = None
     chapter: str | None = Field(default=None, min_length=1)
     narration: str | None = None
+    skip_idle: SkipIdle | None = Field(default=None, ge=0)
+    """Override the reel's ``skip_idle`` for this clip (``false`` keeps its idle stretches)."""
 
 
 class ReelFile(BaseModel):
@@ -88,6 +99,10 @@ class ReelFile(BaseModel):
     deck: str | None = None
     speed_cap: float = Field(default=4.0, ge=1, le=16)
     fade: float = Field(default=0.3, ge=0, le=2)
+    skip_idle: SkipIdle = Field(default=5.0, ge=0)
+    """Event-free stretches longer than this (s) are cut openly; ``false`` keeps them."""
+    keep_idle: float = Field(default=1.0, ge=0)
+    """Seconds kept on each side of a cut."""
     items: list[ReelItem] = Field(min_length=1)
 
 
@@ -120,6 +135,8 @@ class ClipItem(BaseModel):
     text: str
     """The narration with the beat markers taken out."""
     beats: list[Beat]
+    skip_idle: float | None = None
+    keep_idle: float = 1.0
 
     @property
     def id(self) -> str:
@@ -192,7 +209,7 @@ def load_reel(root: Path) -> tuple[Reel | None, list[Problem]]:
                 else:
                     items.append(SlideItem(index=n, slide=found, chapter=item.chapter))
             continue
-        clip, clip_problems = _load_clip(root, n, item, bundles)
+        clip, clip_problems = _load_clip(root, n, item, file, bundles)
         problems += clip_problems
         if clip is not None:
             items.append(clip)
@@ -204,6 +221,7 @@ def _load_clip(
     root: Path,
     n: int,
     item: ReelItem,
+    file: ReelFile,
     cache: dict[str, tuple[Bundle | None, list[Problem]]],
 ) -> tuple[ClipItem | None, list[Problem]]:
     assert item.bundle is not None
@@ -246,7 +264,7 @@ def _load_clip(
     if ids.index(item.to) < ids.index(item.from_):
         bad(f"`to` {item.to!r} comes before `from` {item.from_!r}")
         return None, problems
-    start, end = first[1].start_ms, last[1].end_ms
+    start, end = max(0, first[1].start_ms), last[1].end_ms
     text, beats, beat_problems = _beats(item.narration, session, start, end)
     problems += [Problem(where=where, message=m) for m in beat_problems]
     if len(text) > MAX_CHARS[DEFAULT_MODEL]:
@@ -256,6 +274,9 @@ def _load_clip(
         )
     if problems:
         return None, problems
+    setting = file.skip_idle if item.skip_idle is None else item.skip_idle
+    skip = None if setting is False else float(setting)
+    keep = file.keep_idle
     return (
         ClipItem(
             index=n,
@@ -268,6 +289,8 @@ def _load_clip(
             chapter=item.chapter,
             text=text,
             beats=beats,
+            skip_idle=skip,
+            keep_idle=keep,
         ),
         [],
     )
@@ -352,7 +375,7 @@ def project(reel: Reel, pad: Pad | None = None) -> list[Projection]:
             continue
         ends = []
         for cap in (reel.file.speed_cap, 1.0):
-            params = Params(cap=cap, lead=pad.lead, tail=pad.tail)
+            params = clip_params(item, reel, pad, fades=False).model_copy(update={"cap": cap})
             plan = plan_clip(
                 item.start_ms, item.end_ms, _estimate_chunks(item), item.session.events, params
             )
@@ -367,6 +390,27 @@ def project(reel: Reel, pad: Pad | None = None) -> list[Projection]:
             )
         )
     return out
+
+
+def clip_params(item: ClipItem, reel: Reel, pad: Pad, *, fades: bool = True) -> Params:
+    return Params(
+        cap=reel.file.speed_cap,
+        lead=pad.lead,
+        tail=pad.tail,
+        fade_in=reel.file.fade if fades else 0.0,
+        fade_out=reel.file.fade if fades else 0.0,
+        skip_idle=item.skip_idle,
+        keep_idle=item.keep_idle,
+    )
+
+
+def cuts_of(item: ClipItem) -> list[IdleCut]:
+    """The idle cuts the clip will get (from the timeline alone, no render needed)."""
+    if item.skip_idle is None:
+        return []
+    return idle_cuts(
+        item.session.events, item.start_ms, item.end_ms, item.skip_idle, item.keep_idle
+    )
 
 
 def _estimate_chunks(item: ClipItem) -> list[Chunk]:
@@ -418,6 +462,12 @@ def format_projection(reel: Reel, rows: list[Projection]) -> list[str]:
         lines.append(
             f"  {r.item + 1:>2}. {r.label:<40} {footage}   {r.low:6.1f}s .. {r.high:6.1f}s"
         )
+    for item in reel.clips:
+        for c in cuts_of(item):
+            lines.append(
+                f"      idle cut, item {item.index + 1}: {c.from_ms / 1000:.1f}s .. "
+                f"{c.to_ms / 1000:.1f}s of the recording ({c.removed_ms / 1000:.1f}s removed)"
+            )
     lines.append(
         f"      total{'':<39}{'':<17}{sum(r.low for r in rows):6.1f}s .. {sum(r.high for r in rows):6.1f}s"
     )
@@ -597,6 +647,14 @@ def build_reel(
                         "commit_sha": prov.commit_sha,
                         "captured_at": prov.captured_at,
                         "max_speed": result.plan.max_speed,
+                        "cuts": [
+                            {
+                                "from_ms": c.from_ms,
+                                "to_ms": c.to_ms,
+                                "removed_s": round(c.removed_ms / 1000, 3),
+                            }
+                            for c in result.plan.cuts
+                        ],
                         "start": round(offset, 4),
                         "duration": round(duration, 4),
                     }
@@ -689,13 +747,7 @@ def _render_clip_item(
         start_ms=item.start_ms,
         end_ms=item.end_ms,
         chunks=chunks,
-        params=Params(
-            cap=reel.file.speed_cap,
-            lead=opts.pad.lead,
-            tail=opts.pad.tail,
-            fade_in=reel.file.fade,
-            fade_out=reel.file.fade,
-        ),
+        params=clip_params(item, reel, opts.pad),
         chapter=item.chapter,
     )
     result, hit = render_clip_cached(clip, footage, clip_cache, quality)

@@ -167,7 +167,7 @@ def write_recording(path: Path, seconds: float = RAMP_SECONDS) -> None:
     graph = (
         f"testsrc=size={W}x{H}:rate=25:duration={seconds}[bg];"
         f"color=c=black:s={RAMP}x{RAMP}:r=25:duration={seconds},"
-        f"geq=lum='255*T/{RAMP_SECONDS}':cb=128:cr=128[ramp];"
+        f"format=yuv420p,geq=lum='255*N/(25*{RAMP_SECONDS})':cb=128:cr=128[ramp];"
         f"[bg][ramp]overlay=W-w:H-h,format=yuv420p"
     )
     subprocess.run(

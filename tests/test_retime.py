@@ -8,7 +8,7 @@ import pytest
 
 from deck2video.bundle import Box, Event, Pointer
 from deck2video.clock import FPS
-from deck2video.retime import Chunk, Params, Plan, hold_points, plan_clip
+from deck2video.retime import Chunk, Params, Plan, hold_points, idle_cuts, plan_clip
 
 
 def event(
@@ -174,3 +174,74 @@ def test_event_at_the_very_end_is_planned() -> None:
 def test_plan_is_deterministic() -> None:
     args = (0, 30000, [Chunk(anchor_ms=0, frames=frames(3))], [event(100), event(9000)])
     assert plan_clip(*args).model_dump() == plan_clip(*args).model_dump()
+
+
+# ----------------------------------------------------------------------------- idle cuts
+
+
+def gap_events() -> list[Event]:
+    return [event(1000), event(25000), event(27000)]
+
+
+def test_a_long_event_free_gap_is_cut_once_with_both_margins() -> None:
+    cuts = idle_cuts(gap_events(), 0, 30000, skip_s=5, keep_s=1.0)
+    assert [(c.from_ms, c.to_ms) for c in cuts] == [(2000, 24000)]
+    assert cuts[0].removed_ms == 22000
+    assert cuts[0].label == "⏭ 22 s"
+
+
+def test_idle_stretches_at_the_ends_are_bounded_by_start_and_end() -> None:
+    cuts = idle_cuts([event(15000)], 0, 40000, skip_s=5, keep_s=1.0)
+    assert [(c.from_ms, c.to_ms) for c in cuts] == [(1000, 14000), (16000, 39000)]
+
+
+def test_short_gaps_and_a_disabled_skip_cut_nothing() -> None:
+    assert idle_cuts([event(1000), event(5000)], 0, 9000, skip_s=5, keep_s=1.0) == []
+    plan = plan_clip(0, 30000, [], gap_events(), Params(skip_idle=None))
+    assert plan.cuts == []
+    assert plan.frame_src()[-1][0] > 25000
+
+
+def test_the_cut_removes_footage_openly_and_keeps_every_event() -> None:
+    events = gap_events()
+    chunks = [Chunk(anchor_ms=0, frames=frames(3)), Chunk(anchor_ms=25000, frames=frames(3))]
+    plan = plan_clip(0, 30000, chunks, events, Params(skip_idle=5, keep_idle=1.0))
+    check_invariants(plan, 4)
+    (cut,) = plan.cuts
+    src = [s for s, _, _ in plan.frame_src()]
+    assert src[cut.frame - 1] < 2000 + 1000 * 4 / FPS
+    assert src[cut.frame] >= 24000 - 1000 * 4 / FPS
+    assert not any(2300 < s < 23700 for s in src), "the removed stretch is never shown"
+    for i, e in enumerate(events):
+        assert abs(src[plan.event_frames[i]] - e.time_ms) <= 1000 * 4 / FPS
+    # the join is visible: a dip through black and a chip with the time removed
+    assert plan.black(cut.frame) == 1.0
+    assert plan.black(cut.frame - 10) < 1.0
+    assert plan.idle_label(cut.frame) == "⏭ 22 s"
+    assert plan.idle_label(cut.frame + 60) is None
+    assert plan.idle_label(cut.frame - 60) is None
+
+
+def test_a_beat_right_after_the_gap_still_lands_on_its_word() -> None:
+    events = gap_events()
+    chunks = [Chunk(anchor_ms=0, frames=frames(3)), Chunk(anchor_ms=25000, frames=frames(3))]
+    plan = plan_clip(0, 30000, chunks, events, Params(skip_idle=5))
+    second = plan.pieces[1]
+    assert second.src_start_ms == 25000
+    src = [s for s, _, _ in plan.frame_src()]
+    assert abs(src[second.start] - 25000) <= 1000 / FPS
+    assert plan.event_frames[1] == second.start
+
+
+def test_a_shorter_clip_than_the_uncut_one() -> None:
+    chunks = [Chunk(anchor_ms=0, frames=frames(3))]
+    kept = plan_clip(0, 30000, chunks, gap_events(), Params(skip_idle=None))
+    cut = plan_clip(0, 30000, chunks, gap_events(), Params(skip_idle=5))
+    assert cut.total < kept.total
+
+
+def test_a_clip_starting_before_the_recording_clamps() -> None:
+    plan = plan_clip(0, 5000, [Chunk(anchor_ms=-2723, frames=frames(2))], [])
+    src = [s for s, _, _ in plan.frame_src()]
+    assert min(src) >= 0
+    assert plan.pieces[0].src_start_ms == 0

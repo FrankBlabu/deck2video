@@ -46,10 +46,14 @@ class FrameOverlays(BaseModel):
     cursor: CursorState | None = None
     items: list[Item] = []
     timelapse: str | None = None
+    idle: str | None = None
+    """The "⏭ 81 s" chip at an idle cut."""
 
     @property
     def empty(self) -> bool:
-        return self.cursor is None and not self.items and self.timelapse is None
+        return (
+            self.cursor is None and not self.items and self.timelapse is None and self.idle is None
+        )
 
 
 class _Stop(BaseModel):
@@ -152,4 +156,6 @@ class OverlayTrack:
     def at(self, i: int, speed: float) -> FrameOverlays:
         items = [item for a, b, item in self._items if a <= i < b]
         mark = speed_label(speed) if speed > self.plan.params.timelapse_above else None
-        return FrameOverlays(cursor=self.cursor_at(i), items=items, timelapse=mark)
+        return FrameOverlays(
+            cursor=self.cursor_at(i), items=items, timelapse=mark, idle=self.plan.idle_label(i)
+        )

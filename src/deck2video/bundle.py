@@ -124,8 +124,15 @@ class Session(BaseModel):
     narration: list[NarrationEntry]
 
     @property
-    def start_ms(self) -> int:
+    def raw_start_ms(self) -> int:
+        """Start of the first waypoint as recorded; it may be negative (a waypoint that began
+        before the recording did, e.g. ``cold-start``)."""
         return min(w.start_ms for w in self.waypoints)
+
+    @property
+    def start_ms(self) -> int:
+        """Where footage can start: never before the recording's first frame."""
+        return max(0, self.raw_start_ms)
 
     @property
     def end_ms(self) -> int:
@@ -145,7 +152,7 @@ class Session(BaseModel):
             seen[entry.waypoint_id] = count + 1
             seg_id = entry.waypoint_id if count == 0 else f"{entry.waypoint_id}#{count}"
             end = self.narration[order[n + 1]].at_ms if n + 1 < len(order) else self.end_ms
-            out.append(Segment(id=seg_id, entry=entry, start_ms=entry.at_ms, end_ms=end))
+            out.append(Segment(id=seg_id, entry=entry, start_ms=max(0, entry.at_ms), end_ms=end))
         return out
 
 
@@ -275,7 +282,7 @@ def check_bundle(bundle: Bundle, *, check_files: bool = True) -> list[Problem]:
                 bad(f"event {e.ref}", "pointer is outside the frame")
             if e.waypoint_id is not None and e.waypoint_id not in ids:
                 bad(f"event {e.ref}", f"waypoint {e.waypoint_id!r} is not in the timeline")
-            if not s.start_ms <= e.time_ms <= s.end_ms:
+            if not s.raw_start_ms <= e.time_ms <= s.end_ms:
                 bad(f"event {e.ref}", "time is outside the session's waypoints")
         for n in s.narration:
             tag = f"narration {n.kind} {n.waypoint_id!r} at {n.at_ms} ms"
@@ -286,7 +293,7 @@ def check_bundle(bundle: Bundle, *, check_files: bool = True) -> list[Problem]:
                     bad(tag, "a beat needs an event_id")
                 elif n.event_id not in events_by_id:
                     bad(tag, f"anchor event {n.event_id!r} is not in the timeline")
-            if not s.start_ms <= n.at_ms <= s.end_ms:
+            if not s.raw_start_ms <= n.at_ms <= s.end_ms:
                 bad(tag, "anchored outside the session's waypoints")
     return problems
 

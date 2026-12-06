@@ -282,6 +282,23 @@ items:
 - **Provenance on the closing slide.** Put `<span data-d2v-provenance></span>` in the slide; at
   render time (the slide file is not changed) it becomes *recorded from build 0123abc (captured
   2026-01-02)* (several builds are listed). No hash is ever typed by hand.
+- **Idle cuts.** Recorded walks wait on computation; a speed-up hides that badly, so a reel
+  removes such waits openly:
+
+  ```yaml
+  skip_idle: 5      # reel default (s); a clip may set its own, or `false`
+  keep_idle: 1.0    # seconds kept on each side of a cut
+  ```
+
+  *Idle* is a stretch of a clip's footage with no bundle event for longer than `skip_idle`
+  (the clip's start and end bound a stretch); it is computed from the timeline, so it survives a
+  re-recording. A cut keeps `keep_idle` seconds at each end of the stretch. The join is visible: a
+  0.25 s dip through black and a chip "⏭ 81 s" (the time removed) for about 1.5 s; nothing is cut
+  without the chip. A cut never removes an event, so every beat still resolves; the retime runs on
+  the footage after the cuts. `check` lists every cut (from, to, seconds removed) and the
+  projection includes them; `reel-index.json` records them per clip.
+- A clip may start at a waypoint that began before the recording (`start_ms < 0`, e.g.
+  `cold-start`): its start is clamped to the first frame.
 - Not covered yet: cues inside reel clips.
 
 ## Narration adapters

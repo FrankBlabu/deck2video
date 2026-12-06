@@ -39,7 +39,7 @@ from deck2video.footage import (
 )
 from deck2video.media import SAMPLE_RATE, MediaError
 from deck2video.overlays import FrameOverlays, Item, OverlayTrack
-from deck2video.retime import Chunk, Params, PieceInfo, Plan, plan_clip
+from deck2video.retime import Chunk, IdleCut, Params, PieceInfo, Plan, plan_clip
 from deck2video.tts import Word
 
 
@@ -89,6 +89,7 @@ class ClipFrame(BaseModel):
     cursor: dict[str, float] | None
     overlays: list[Item]
     timelapse: str | None
+    idle: str | None = None
     camera: CameraFrame
     effects: list[EffectFrame]
 
@@ -103,6 +104,7 @@ class ClipTimeline(BaseModel):
     frames: int
     duration: float
     max_speed: float
+    cuts: list[IdleCut] = []
     pieces: list[PieceInfo]
     cues: list[TimelineCue]
     timeline: list[ClipFrame]
@@ -322,6 +324,7 @@ def render_clip(
             cursor=_cursor(overlays[i]),
             overlays=overlays[i].items,
             timelapse=overlays[i].timelapse,
+            idle=overlays[i].idle,
             camera=camera.get(i, CameraFrame()),
             effects=boxes.get(i, effect_frames[i]),
         )
@@ -343,6 +346,7 @@ def render_clip(
         frames=plan.total,
         duration=round(plan.total / FPS, 4),
         max_speed=round(plan.max_speed, 6),
+        cuts=plan.cuts,
         pieces=plan.pieces,
         cues=[
             TimelineCue(
@@ -388,6 +392,7 @@ def _compose(
                 "items": [it.model_dump(mode="json") for it in ov.items],
                 "cursor": ov.cursor.model_dump() if ov.cursor else None,
                 "timelapse": ov.timelapse,
+                "idle": ov.idle,
                 "black": plan.black(i),
             }
         )

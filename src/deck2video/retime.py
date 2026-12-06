@@ -26,6 +26,7 @@ and an anchor lands exactly on its frame.
 
 from __future__ import annotations
 
+import itertools
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -51,6 +52,35 @@ class Params(BaseModel):
     fade_in: float = 0.0
     fade_out: float = 0.0
     """Dips to black at the start and end of the clip, in seconds (0 = none)."""
+    skip_idle: float | None = None
+    """Cut stretches without an event longer than this many seconds (``None`` = keep all)."""
+    keep_idle: float = 1.0
+    """Seconds kept on each side of an idle cut."""
+
+
+CUT_DIP = 0.25
+"""Length (s) of the dip through black at an idle cut."""
+CUT_CHIP = 1.5
+"""How long (s) the "removed" chip stays."""
+
+
+class IdleCut(BaseModel):
+    """A stretch of footage with no event, removed openly (a dip and a chip show the join)."""
+
+    from_ms: int
+    """First removed source time (after the kept margin)."""
+    to_ms: int
+    """First source time played again (before the kept margin)."""
+    frame: int = -1
+    """Output frame of the join (the first frame after the cut); -1 in :func:`idle_cuts`."""
+
+    @property
+    def removed_ms(self) -> int:
+        return self.to_ms - self.from_ms
+
+    @property
+    def label(self) -> str:
+        return f"⏭ {self.removed_ms / 1000:.0f} s"
 
 
 class Chunk(BaseModel):
@@ -114,6 +144,7 @@ class Plan(BaseModel):
     hold_ends: dict[int, int]
     """Output frame after the dwell hold of each event's group."""
     params: Params
+    cuts: list[IdleCut] = []
 
     def frame_src(self) -> list[tuple[float, Literal["play", "hold"], float]]:
         """Per output frame: source time (ms), mode and speed."""
@@ -132,7 +163,19 @@ class Plan(BaseModel):
             black = max(black, 1 - i / a)
         if b and i >= self.total - b:
             black = max(black, (i - (self.total - b) + 1) / b)
+        half = max(1, round(CUT_DIP * self.fps / 2))
+        for cut in self.cuts:
+            if abs(i - cut.frame) < half:
+                black = max(black, 1 - abs(i - cut.frame) / half)
         return round(min(1.0, black), 4)
+
+    def idle_label(self, i: int) -> str | None:
+        """The "⏭ 81 s" chip text while the join of a cut is on screen."""
+        half = max(1, round(CUT_DIP * self.fps / 2))
+        for cut in self.cuts:
+            if cut.frame - half <= i < cut.frame - half + round(CUT_CHIP * self.fps):
+                return cut.label
+        return None
 
     @property
     def max_speed(self) -> float:
@@ -182,6 +225,24 @@ def _hold_src(point: HoldPoint, a: int, b: int) -> int:
     return min(point.trigger_ms + SETTLE_MS, last)
 
 
+def idle_cuts(
+    events: list[Event], start_ms: int, end_ms: int, skip_s: float, keep_s: float
+) -> list[IdleCut]:
+    """Stretches of ``[start_ms, end_ms]`` with no event for longer than ``skip_s``.
+
+    The clip's start and end bound a stretch. Each is reduced to ``keep_s`` at its start plus
+    ``keep_s`` at its end; an event is never inside a cut, so every anchor still resolves.
+    """
+    keep = round(keep_s * 1000)
+    times = sorted(e.time_ms for e in events if start_ms <= e.time_ms <= end_ms)
+    marks = [start_ms, *times, end_ms]
+    cuts: list[IdleCut] = []
+    for a, b in itertools.pairwise(marks):
+        if (b - a) / 1000 > skip_s and b - a - 2 * keep > 0:
+            cuts.append(IdleCut(from_ms=a + keep, to_ms=b - keep))
+    return cuts
+
+
 def plan_clip(
     start_ms: int,
     end_ms: int,
@@ -189,8 +250,79 @@ def plan_clip(
     events: list[Event],
     params: Params | None = None,
 ) -> Plan:
-    """Plan the output for footage ``[start_ms, end_ms]``; ``events`` are the session's events."""
+    """Plan the output for footage ``[start_ms, end_ms]``; ``events`` are the session's events.
+
+    Idle cuts (``params.skip_idle``) are a filter on the footage before the retime: the plan is
+    made on the footage with the cuts closed up, then each play span is split at its cut and
+    mapped back to recording time.
+    """
     params = params or Params()
+    if params.skip_idle is None:
+        return _plan(start_ms, end_ms, chunks, events, params)
+    cuts = idle_cuts(events, start_ms, end_ms, params.skip_idle, params.keep_idle)
+    if not cuts:
+        return _plan(start_ms, end_ms, chunks, events, params)
+
+    def closed(x: int) -> int:
+        return x - sum(min(c.removed_ms, max(0, x - c.from_ms)) for c in cuts)
+
+    virtual = _plan(
+        closed(start_ms),
+        closed(end_ms),
+        [Chunk(anchor_ms=closed(c.anchor_ms), frames=c.frames) for c in chunks],
+        [e.model_copy(update={"time_ms": closed(e.time_ms)}) for e in events],
+        params,
+    )
+    joins = [closed(c.from_ms) for c in cuts]  # virtual time of each join
+    vsrc = [s for s, _, _ in virtual.frame_src()]
+    frames = []
+    for c, j in zip(cuts, joins, strict=True):
+        frame = next((i for i, v in enumerate(vsrc) if v >= j), None)
+        if frame is not None and frame > 0:
+            frames.append((frame, c))
+
+    def shift(frame: int) -> float:
+        return float(sum(c.removed_ms for f, c in frames if f <= frame))
+
+    spans: list[Span] = []
+    for sp in virtual.spans:
+        cut_at = [f for f, _ in frames if sp.start < f < sp.start + sp.frames]
+        bounds = [sp.start, *cut_at, sp.start + sp.frames]
+        for a, b in itertools.pairwise(bounds):
+            spans.append(
+                sp.model_copy(
+                    update={
+                        "start": a,
+                        "frames": b - a,
+                        "src_ms": round(sp.src_at(a - sp.start) + shift(a), 3),
+                    }
+                )
+            )
+    pieces = [
+        p.model_copy(
+            update={
+                "src_start_ms": round(p.src_start_ms + shift(p.start)),
+                "src_end_ms": round(p.src_end_ms + shift(p.start + p.frames - 1)),
+            }
+        )
+        for p in virtual.pieces
+    ]
+    return virtual.model_copy(
+        update={
+            "spans": spans,
+            "pieces": pieces,
+            "cuts": [c.model_copy(update={"frame": f}) for f, c in frames],
+        }
+    )
+
+
+def _plan(
+    start_ms: int,
+    end_ms: int,
+    chunks: list[Chunk],
+    events: list[Event],
+    params: Params,
+) -> Plan:
     if end_ms < start_ms:
         raise ValueError("the footage ends before it starts")
     order = sorted(range(len(chunks)), key=lambda k: (chunks[k].anchor_ms, k))

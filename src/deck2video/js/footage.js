@@ -90,6 +90,10 @@
         const c = chip(state.timelapse, 0, 36);
         c.style.left = `${W - c.offsetWidth - 40}px`;
       }
+      if (state.idle) {
+        const c = chip(state.idle, 0, 36);
+        c.style.left = `${(W - c.offsetWidth) / 2}px`;
+      }
       document.getElementById("d2v-fade").style.opacity = String(state.black);
       return true;
     },

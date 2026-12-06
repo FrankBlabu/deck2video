@@ -213,3 +213,20 @@ def test_target_must_name_an_event_or_element(tmp_path: Path) -> None:
 def test_timeline_json_is_valid_json_after_edits(tmp_path: Path) -> None:
     root = make_bundle(tmp_path / "b")
     assert json.loads((root / "timeline.json").read_text())["schema_version"] == 2
+
+
+def test_a_waypoint_that_starts_before_the_recording_is_accepted_and_clamped(
+    tmp_path: Path,
+) -> None:
+    def edit(d: dict[str, Any]) -> None:
+        s = d["sessions"][0]
+        s["waypoints"][0]["start_ms"] = -2723
+        s["narration"][0]["at_ms"] = -2723
+
+    bundle, problems = load_bundle(make_bundle(tmp_path / "b", edit=edit))
+    assert problems == []
+    assert bundle is not None
+    s = bundle.sessions[0]
+    assert s.raw_start_ms == -2723
+    assert s.start_ms == 0
+    assert s.segments()[0].start_ms == 0
