@@ -252,7 +252,7 @@ A reel is a cut list over stamped footage: it authors words and selections, neve
 ```yaml
 deck: ../cards              # slide deck folder, relative to the reel
 speed_cap: 4                # 1–16, every clip
-fade: 0.3                   # dip to black at clip boundaries, seconds
+fade: 0.3                   # seconds a transition lasts
 items:
   - slide: title            # a slide id of `deck`
   - bundle: ../bundles/plan-driven-inspection
@@ -318,7 +318,48 @@ items:
   footage. Bundles are never modified.
 - A clip may start at a waypoint that began before the recording (`start_ms < 0`, e.g.
   `cold-start`): its start is clamped to the first frame.
-- Not covered yet: cues inside reel clips.
+- **Shots: a clip as cut footage.** A clip may list `shots` instead of being retimed. *A clip is a
+  list of shots over stamped footage: it cuts, it does not speed up.*
+
+  ```yaml
+  fade: 0.4
+  fade_mode: cross        # dip (through black, the default) | cross (a dissolve)
+  overlays: none          # all (default) | none | a list of cursor, fields, captions, speed, idle, chapter
+  items:
+    - bundle: ../bundles/plan-driven-inspection
+      from: import-mbd
+      to: iso-review
+      narration: >
+        One import brings the part and its plan.
+        [[dialog:mutation-dialog@opened]] Where the file is incomplete, Horizon says so.
+      shots:
+        - at: gesture:import-button     # an event id (id or id@action) or a waypoint id
+          offset: -300                  # ms from the anchor to the shot's first frame
+          length: 2500                  # ms of footage
+        - at: dialog:mutation-dialog@opened
+          length: 3000
+          slow: 0.5                     # at most 1: half speed doubles the frames
+          hold_last: 600                # ms the last frame is held
+      overlays: [cursor]                # an item overrides the reel setting
+  ```
+
+  Shots play in order and are joined by the reel's transition. Without `shots` a clip behaves as
+  before. `check` fails an unknown anchor, an ambiguous event, a shot outside the clip's waypoint
+  range (so also outside the footage), a shot that starts before the previous one ends, and a beat
+  that falls in footage the shots cut; the projection is the shots' length (no speed range, no
+  idle cuts). The narration starts on the first shot; a beat starts its words on the frame where
+  its event plays, never before the previous words have ended. If the words outlast the shots the
+  last frame is held; if they end sooner, silence follows.
+- **Transitions.** `fade_mode: dip` fades every clip through black at its ends (and each join of
+  its shots). `cross` dissolves between shots, between clips and between slides: the last frames
+  of an item blend into the next item's first frame, so no length changes and the audio stays in
+  step (only the reel's first and last item still fade from and to black). The cached segments are
+  not touched.
+- **Overlays.** `overlays: none` gives voice-only video: no cursor, field outlines, caption chips,
+  speed marker, idle chip or chapter chip, while events still anchor beats and shots (`hold: none`
+  does not do this: unheld events keep their cursor and chip). A list keeps only those kinds.
+  A clip may override the reel's setting.
+- Not covered yet: a slow zoom over a shot, and cues inside reel clips.
 
 ## Narration adapters
 
@@ -459,6 +500,7 @@ target's bounding box on the 1920×1080 frame. Tests and agents read this instea
 | zoom scales the event box by `scale`; cue starts within one frame of its anchor word; camera stays inside the recording | `tests/test_clip.py`, `tests/test_screencast.py` |
 | a bundle builds to MP4; footage shown = footage in the text twin; two builds identical | `tests/test_screencast.py` |
 | reel references, beats, request limit; projection; unknown bundle/waypoint, `to` before `from` | `check` (`tests/test_reel.py`) |
+| shots: exact source frames, slow motion, held frame, dip and dissolve joins; `overlays: none`; shot anchor, range and order errors | `tests/test_shots.py`, `tests/test_reel.py` |
 | neighbour text in every request; clip cut at waypoint boundaries; projection contains built durations | `tests/test_reel_build.py` |
 
 ## Development

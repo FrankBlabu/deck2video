@@ -7,7 +7,9 @@ A reel is a cut list over stamped footage: it authors words and selections, neve
 
     deck: ../cards              # slide deck folder, relative to the reel (needed for slides)
     speed_cap: 4                # 1-16, applies to every clip
-    fade: 0.3                   # dip to black at clip boundaries, seconds
+    fade: 0.3                   # seconds a transition lasts
+    fade_mode: dip              # dip (through black) | cross (a dissolve)
+    overlays: all               # all | none | a list of cursor, fields, captions, speed, idle, chapter
     items:
       - slide: title            # a slide id of `deck`
       - bundle: ../bundles/plan-driven-inspection
@@ -19,6 +21,10 @@ A reel is a cut list over stamped footage: it authors words and selections, neve
           [[dialog:mutation-dialog@opened]] Where the file is incomplete, Horizon says so.
       - slide: closing
 
+A clip may list ``shots`` (``at`` an event or waypoint, ``offset``/``length`` in ms, ``slow`` <= 1,
+``hold_last`` in ms): it then cuts the footage, never speeds it up, and joins the shots with the
+reel's transition.
+
 A clip is narrated with one request for its whole text (the bundle's own narration is not
 used); a beat marker ``[[<event id>]]`` or ``[[<event id>@<action>]]`` makes the words after it
 start on that event. Nothing is rendered by ``check``, which projects every item's length.
@@ -26,18 +32,19 @@ start on that event. Nothing is rendered by ``check``, which projects every item
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 import yaml
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
 
 from deck2video import __version__
-from deck2video.assemble import Pad, Quality, concat
+from deck2video.assemble import Pad, Quality, concat, dissolve_tail, first_frame
 from deck2video.build import (
     BuildOptions,
     SegmentMeta,
@@ -53,9 +60,10 @@ from deck2video.cues import ResolvedCue, load_cues
 from deck2video.deck import Deck, Slide, parse_deck
 from deck2video.fonts import FontCache, default_cache_root
 from deck2video.footage import LazyRenderer
+from deck2video.overlays import OVERLAY_KINDS
 from deck2video.problems import DeckError, Problem
 from deck2video.render import Renderer
-from deck2video.retime import Chunk, IdleCut, Params, idle_cuts, plan_clip
+from deck2video.retime import Chunk, IdleCut, Params, ShotSpec, idle_cuts, plan_clip
 from deck2video.subtitles import Caption, captions, write_srt, write_vtt
 from deck2video.text import normalize_text, words
 from deck2video.tts import Context, NarrationCache, TTSAdapter, Word, get_adapter
@@ -79,6 +87,35 @@ def _skip_idle(value: Any) -> Any:
 
 SkipIdle = Annotated[float | Literal[False], BeforeValidator(_skip_idle)]
 HoldPolicy = Literal["beats", "all", "none"]
+OverlayKind = Literal["cursor", "fields", "captions", "speed", "idle", "chapter"]
+
+
+def _overlay_names(value: Any) -> Any:
+    if value == "all":
+        return list(OVERLAY_KINDS)
+    if value in ("none", None):
+        return []
+    if isinstance(value, str):
+        raise ValueError("`all`, `none` or a list of " + ", ".join(OVERLAY_KINDS))
+    return value
+
+
+Overlays = Annotated[list[OverlayKind], BeforeValidator(_overlay_names)]
+
+
+class ShotItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    at: str = Field(min_length=1)
+    """An event id (``id`` or ``id@action``) or a waypoint id the shot is placed on."""
+    offset: int = 0
+    """Milliseconds from the anchor to the shot's first frame (negative: before it)."""
+    length: int = Field(gt=0)
+    """Milliseconds of footage."""
+    slow: float = Field(default=1.0, gt=0, le=1)
+    """Playback speed, at most 1 (0.5 plays at half speed)."""
+    hold_last: int = Field(default=0, ge=0)
+    """Milliseconds the shot's last frame is held."""
 
 
 class ReelItem(BaseModel):
@@ -96,6 +133,10 @@ class ReelItem(BaseModel):
     """Override the reel's ``hold`` for this clip."""
     dwell: float | None = Field(default=None, ge=0)
     """Override the reel's ``dwell`` for this clip."""
+    shots: list[ShotItem] | None = Field(default=None, min_length=1)
+    """Cut the clip into shots instead of retiming its footage."""
+    overlays: Overlays | None = None
+    """Override the reel's ``overlays`` for this clip."""
 
 
 class ReelFile(BaseModel):
@@ -104,6 +145,10 @@ class ReelFile(BaseModel):
     deck: str | None = None
     speed_cap: float = Field(default=4.0, ge=1, le=16)
     fade: float = Field(default=0.3, ge=0, le=2)
+    fade_mode: Literal["dip", "cross"] = "dip"
+    """``dip`` goes through black; ``cross`` dissolves between shots, clips and slides."""
+    overlays: Overlays = cast(list[OverlayKind], list(OVERLAY_KINDS))
+    """What is drawn over footage; ``none`` gives bare footage, events still anchor beats."""
     skip_idle: SkipIdle = Field(default=5.0, ge=0)
     """Event-free stretches longer than this (s) are cut openly; ``false`` keeps them."""
     keep_idle: float = Field(default=1.0, ge=0)
@@ -149,6 +194,8 @@ class ClipItem(BaseModel):
     keep_idle: float = 1.0
     hold: HoldPolicy = "beats"
     dwell: float = 0.7
+    shots: list[ShotSpec] = []
+    overlays: list[str] = list(OVERLAY_KINDS)
 
     @property
     def id(self) -> str:
@@ -279,6 +326,21 @@ def _load_clip(
     start, end = max(0, first[1].start_ms), last[1].end_ms
     text, beats, beat_problems = _beats(item.narration, session, start, end)
     problems += [Problem(where=where, message=m) for m in beat_problems]
+    shots: list[ShotSpec] = []
+    if item.shots:
+        shots, shot_problems = _shots(item.shots, session, start, end)
+        problems += [Problem(where=where, message=m) for m in shot_problems]
+        if not shot_problems:
+            for b in beats:
+                t = session.events[b.event].time_ms
+                if not any(x.start_ms <= t < x.start_ms + x.length_ms for x in shots):
+                    problems.append(
+                        Problem(
+                            where=where,
+                            message=f"beat on event {session.events[b.event].ref!r} lies in "
+                            "footage the shots cut; start a shot before it",
+                        )
+                    )
     if len(text) > MAX_CHARS[DEFAULT_MODEL]:
         bad(
             f"the narration has {len(text)} characters; {DEFAULT_MODEL} reads at most "
@@ -305,6 +367,8 @@ def _load_clip(
             keep_idle=keep,
             hold=file.hold if item.hold is None else item.hold,
             dwell=file.dwell if item.dwell is None else item.dwell,
+            shots=shots,
+            overlays=list[str](file.overlays if item.overlays is None else item.overlays),
         ),
         [],
     )
@@ -316,6 +380,51 @@ def _find_waypoint(bundle: Bundle, waypoint_id: str) -> tuple[Session, Any] | No
         if wp is not None:
             return s, wp
     return None
+
+
+def _shots(
+    items: list[ShotItem], session: Session, start: int, end: int
+) -> tuple[list[ShotSpec], list[str]]:
+    """Resolve each shot's anchor to a time on the recording and check it against the clip."""
+    out: list[ShotSpec] = []
+    errors: list[str] = []
+    previous_end = start
+    for n, item in enumerate(items, 1):
+        label = f"shot {n} (at {item.at!r})"
+        waypoint = session.waypoint(item.at)
+        if waypoint is not None:
+            anchor = max(0, waypoint.start_ms)
+        else:
+            hits = find_events(session, item.at)
+            inside = [e for e in hits if start <= e.time_ms <= end]
+            if not hits:
+                errors.append(f"{label}: no such event or waypoint")
+                continue
+            if not inside:
+                errors.append(f"{label}: the event is outside the clip's range ({start}-{end} ms)")
+                continue
+            if len(inside) > 1:
+                errors.append(f"{label}: ambiguous ({len(inside)} events); name one with @action")
+                continue
+            anchor = inside[0].time_ms
+        first = anchor + item.offset
+        last = first + item.length
+        if first < start or last > end:
+            errors.append(
+                f"{label}: {first}-{last} ms lies outside the clip's range ({start}-{end} ms)"
+            )
+            continue
+        if first < previous_end:
+            errors.append(
+                f"{label}: starts at {first} ms, before the previous shot ends ({previous_end} ms)"
+                "; shots play in order and do not overlap"
+            )
+            continue
+        previous_end = last
+        out.append(
+            ShotSpec(start_ms=first, length_ms=item.length, speed=item.slow, hold_ms=item.hold_last)
+        )
+    return out, errors
 
 
 def _beats(
@@ -398,7 +507,12 @@ def project(reel: Reel, pad: Pad | None = None) -> list[Projection]:
             Projection(
                 item=item.index,
                 label=f"clip {item.first} .. {item.last}",
-                footage=(item.end_ms - item.start_ms) / 1000,
+                footage=(
+                    sum(x.length_ms for x in item.shots)
+                    if item.shots
+                    else item.end_ms - item.start_ms
+                )
+                / 1000,
                 low=ends[0],
                 high=ends[1],
             )
@@ -407,12 +521,20 @@ def project(reel: Reel, pad: Pad | None = None) -> list[Projection]:
 
 
 def clip_params(item: ClipItem, reel: Reel, pad: Pad, *, fades: bool = True) -> Params:
+    """A dip fades every clip in and out; a cross-fade only the reel's first and last item (the
+    joins between items are dissolved after rendering)."""
+    dip = reel.file.fade_mode == "dip"
+    fade_in = fades and (dip or reel.items[0] is item)
+    fade_out = fades and (dip or reel.items[-1] is item)
     return Params(
         cap=reel.file.speed_cap,
         lead=pad.lead,
         tail=pad.tail,
-        fade_in=reel.file.fade if fades else 0.0,
-        fade_out=reel.file.fade if fades else 0.0,
+        fade_in=reel.file.fade if fade_in else 0.0,
+        fade_out=reel.file.fade if fade_out else 0.0,
+        shots=item.shots,
+        join=reel.file.fade_mode,
+        join_fade=reel.file.fade,
         skip_idle=item.skip_idle,
         keep_idle=item.keep_idle,
         hold=item.hold,
@@ -423,7 +545,7 @@ def clip_params(item: ClipItem, reel: Reel, pad: Pad, *, fades: bool = True) -> 
 
 def cuts_of(item: ClipItem) -> list[IdleCut]:
     """The idle cuts the clip will get (from the timeline alone, no render needed)."""
-    if item.skip_idle is None:
+    if item.skip_idle is None or item.shots:
         return []
     return idle_cuts(
         item.session.events, item.start_ms, item.end_ms, item.skip_idle, item.keep_idle
@@ -585,6 +707,7 @@ def build_reel(
     seg_root = opts.build_dir / "cache" / "segments"
 
     segments: list[Path] = []
+    item_segments: list[list[Path]] = []
     audio: list[Path] = []
     caps: list[Caption] = []
     reports: list[ReelItemReport] = []
@@ -609,6 +732,8 @@ def build_reel(
                     isinstance(prev, SlideItem) and _fades(prev.slide),
                     _fades(slide),
                 )
+                if reel.file.fade_mode == "cross":
+                    fades = (False, False)  # the joins are dissolved below
                 key = segment_key(
                     reel.deck,
                     slide,
@@ -636,7 +761,7 @@ def build_reel(
                     )  # fmt: skip
                     status = "rendered"
                 _publish(folder, opts.build_dir / item_id)
-                segments.append(folder / "segment.mp4")
+                item_segments.append([folder / "segment.mp4"])
                 audio.append(folder / "audio.wav")
                 caps += captions(narration.words, offset + meta.lead)
                 duration = meta.duration
@@ -645,7 +770,7 @@ def build_reel(
                     item, opts, reel, adapter, narrations, context, footage, clip_cache, quality
                 )
                 _publish_clip(result, opts.build_dir / item_id)
-                segments += result.segments
+                item_segments.append(list(result.segments))
                 audio.append(result.audio)
                 caps += captions(
                     [
@@ -692,6 +817,11 @@ def build_reel(
         if slides_renderer is not None:
             slides_renderer.__exit__(None, None, None)
 
+    if reel.file.fade_mode == "cross" and reel.file.fade > 0:
+        _dissolve_joins(
+            item_segments, round(reel.file.fade * FPS), opts.build_dir / "cache" / "cross", quality
+        )
+    segments = [seg for item in item_segments for seg in item]
     concat(segments, audio, opts.output, opts.build_dir / "cache" / "concat")
     srt, vtt = opts.output.with_suffix(".srt"), opts.output.with_suffix(".vtt")
     write_srt(caps, srt)
@@ -717,6 +847,21 @@ def build_reel(
     return ReelReport(
         output=opts.output, srt=srt, vtt=vtt, duration=offset, items=reports, index=index
     )
+
+
+def _dissolve_joins(items: list[list[Path]], n: int, work: Path, quality: Quality) -> None:
+    """Cross-fade between items: the last frames of each item dissolve into the next item's first
+    frame. Lengths do not change; the cached segments are left as they are."""
+    for k in range(len(items) - 1):
+        last, nxt = items[k][-1], items[k + 1][0]
+        key = hashlib.sha256(
+            f"{last.resolve()}|{nxt.resolve()}|{n}|{quality}".encode()
+        ).hexdigest()[:16]
+        out = work / f"{key}.mp4"
+        if not out.is_file():
+            still = first_frame(nxt, work / f"{key}.png")
+            dissolve_tail(last, still, n, out, quality)
+        items[k][-1] = out
 
 
 def _narration_id(item: SlideItem | ClipItem) -> str:
@@ -765,7 +910,8 @@ def _render_clip_item(
         end_ms=item.end_ms,
         chunks=chunks,
         params=clip_params(item, reel, opts.pad),
-        chapter=item.chapter,
+        chapter=item.chapter if "chapter" in item.overlays else None,
+        overlays=item.overlays,
     )
     result, hit = render_clip_cached(clip, footage, clip_cache, quality)
     return result, "cached" if hit else "rendered"

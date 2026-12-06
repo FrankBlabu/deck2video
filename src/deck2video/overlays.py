@@ -13,6 +13,7 @@ Nothing is invented: every shape comes from an event of the timeline.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Literal
 
 from pydantic import BaseModel
@@ -21,6 +22,8 @@ from deck2video.bundle import FRAME_W, Event
 from deck2video.clock import FPS
 from deck2video.retime import Plan
 
+OVERLAY_KINDS = ("cursor", "fields", "captions", "speed", "idle", "chapter")
+"""What can be drawn over footage; a clip may switch any of them off."""
 TRAVEL = round(0.4 * FPS)
 """Frames the cursor needs to arrive at a click."""
 LINGER = round(0.3 * FPS)
@@ -80,8 +83,15 @@ def speed_label(speed: float) -> str:
 
 
 class OverlayTrack:
-    def __init__(self, plan: Plan, events: list[Event], width: int) -> None:
+    def __init__(
+        self,
+        plan: Plan,
+        events: list[Event],
+        width: int,
+        kinds: Collection[str] = OVERLAY_KINDS,
+    ) -> None:
         self.plan = plan
+        self.kinds = frozenset(kinds)
         self.k = FRAME_W / width
         self._spans = plan.spans
         self._items: list[tuple[int, int, Item]] = []
@@ -89,14 +99,15 @@ class OverlayTrack:
         for i in sorted(plan.event_frames):
             e = events[i]
             start, end = plan.event_frames[i], plan.hold_ends[i]
-            if e.kind == "dialog" and e.action == "committed" and e.box is not None:
+            committed = e.kind == "dialog" and e.action == "committed" and e.box is not None
+            if committed and "fields" in self.kinds:
                 box = self._box(e)
                 text = ": ".join(t for t in (e.label, e.value) if t) or e.caption
                 self._items.append((start, end, Item(kind="outline", event=_ref(e), box=box)))
                 self._items.append(
                     (start, end, Item(kind="chip", event=_ref(e), box=box, text=text))
                 )
-            elif e.pointer is None and e.caption:
+            elif not committed and "captions" in self.kinds and e.pointer is None and e.caption:
                 box = self._box(e) if e.box is not None else (0.0, 0.0, 0.0, 0.0)
                 self._items.append(
                     (
@@ -105,7 +116,7 @@ class OverlayTrack:
                         Item(kind="chip", event=_ref(e), box=box, text=e.caption, place="bottom"),
                     )
                 )
-            if e.pointer is not None:
+            if "cursor" in self.kinds and e.pointer is not None:
                 self._stops.append(
                     _Stop(
                         start=start - TRAVEL,
@@ -155,7 +166,10 @@ class OverlayTrack:
 
     def at(self, i: int, speed: float) -> FrameOverlays:
         items = [item for a, b, item in self._items if a <= i < b]
-        mark = speed_label(speed) if speed > self.plan.params.timelapse_above else None
+        shown = "speed" in self.kinds and speed > self.plan.params.timelapse_above
         return FrameOverlays(
-            cursor=self.cursor_at(i), items=items, timelapse=mark, idle=self.plan.idle_label(i)
+            cursor=self.cursor_at(i),
+            items=items,
+            timelapse=speed_label(speed) if shown else None,
+            idle=self.plan.idle_label(i) if "idle" in self.kinds else None,
         )
