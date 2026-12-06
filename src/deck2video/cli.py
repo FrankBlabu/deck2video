@@ -15,6 +15,7 @@ from deck2video.deck import parse_deck
 from deck2video.fonts import FontError
 from deck2video.media import MediaError
 from deck2video.problems import DeckError, Problem
+from deck2video.screencast import BundleOptions, build_bundle, checked_bundle
 from deck2video.tts import ADAPTERS, TTSError
 
 
@@ -30,12 +31,26 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    check = sub.add_parser("check", help="validate a deck and its cues without rendering")
-    check.add_argument("deck", type=Path, help="deck directory")
+    check = sub.add_parser(
+        "check", help="validate a deck, a narration bundle or a reel without rendering"
+    )
+    check.add_argument("deck", type=Path, help="deck, bundle or reel directory")
     check.add_argument("--slides", type=_slides_arg, help="comma-separated slide ids")
+    check.add_argument(
+        "--cues", type=Path, help="bundle: folder with cue files (default <bundle>/cues)"
+    )
 
-    build = sub.add_parser("build", help="render the deck to a narrated MP4")
-    build.add_argument("deck", type=Path, help="deck directory")
+    build = sub.add_parser("build", help="render a deck, bundle or reel to a narrated MP4")
+    build.add_argument("deck", type=Path, help="deck, bundle or reel directory")
+    build.add_argument(
+        "--cues", type=Path, help="bundle: folder with cue files (default <bundle>/cues)"
+    )
+    build.add_argument(
+        "--speed-cap",
+        type=float,
+        default=4.0,
+        help="bundle: fastest footage speed-up, 1-16 (default 4)",
+    )
     build.add_argument("-o", "--output", type=Path, default=Path("talk.mp4"))
     build.add_argument("--slides", type=_slides_arg, help="comma-separated slide ids")
     build.add_argument(
@@ -85,11 +100,64 @@ def run_check(deck_dir: Path, slide_ids: list[str] | None) -> int:
     return 0
 
 
+def input_kind(path: Path) -> str:
+    """``reel`` (has reel.yaml), ``bundle`` (has timeline.json) or ``deck``."""
+    if (path / "reel.yaml").is_file():
+        return "reel"
+    if (path / "timeline.json").is_file():
+        return "bundle"
+    return "deck"
+
+
+def run_check_bundle(path: Path, cues_dir: Path | None) -> int:
+    bundle, cues, problems = checked_bundle(path, cues_dir)
+    if bundle is None or problems:
+        report(problems)
+        return 1
+    segments = sum(len(s.segments()) for s in bundle.sessions)
+    n_cues = sum(len(c) for c in cues.values())
+    print(
+        f"ok: {len(bundle.sessions)} session(s), {segments} narration segment(s), {n_cues} cue(s)"
+    )
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    kind = input_kind(args.deck)
     if args.command == "check":
+        if kind == "bundle":
+            return run_check_bundle(args.deck, args.cues)
         return run_check(args.deck, args.slides)
+    if kind == "bundle":
+        return run_build_bundle(args)
     return run_build(args)
+
+
+def run_build_bundle(args: argparse.Namespace) -> int:
+    opts = BundleOptions(
+        bundle=args.deck,
+        output=args.output,
+        build_dir=args.build_dir,
+        cues=args.cues,
+        adapter=args.voice_adapter,
+        voice=args.voice,
+        model=args.model,
+        recordings=args.recordings,
+        align_model=args.align_model,
+        best=args.best,
+        pad=Pad(lead=args.lead, tail=args.tail),
+        speed_cap=args.speed_cap,
+    )
+    try:
+        build_bundle(opts)
+    except DeckError as exc:
+        report(exc.problems)
+        return 1
+    except (TTSError, FontError, MediaError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def run_build(args: argparse.Namespace) -> int:

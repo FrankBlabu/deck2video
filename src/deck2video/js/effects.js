@@ -13,6 +13,14 @@
   }
   function find(selector) {
     const root = slideRoot();
+    if (selector.startsWith("event:") || selector.startsWith("element:")) {
+      // recorded footage: the target is an invisible box laid over the frame by footage.js
+      const hit = [...root.querySelectorAll("[data-d2v-target]")].find(
+        (el) => el.getAttribute("data-d2v-target") === selector,
+      );
+      if (!hit) throw new Error(`footage target ${JSON.stringify(selector)} is not in the page`);
+      return hit;
+    }
     const hits = [...root.querySelectorAll(selector)].filter(
       (el) => el.tagName.toLowerCase() !== "aside" && !el.closest("aside"),
     );
