@@ -279,7 +279,8 @@ def test_hold_policy_defaults_to_beats_and_a_clip_overrides_the_reel(tmp_path: P
 def test_beat_policy_projects_shorter_than_hold_all(tmp_path: Path) -> None:
     beats, _ = load_reel(make_reel(tmp_path, clip()))
     every, _ = load_reel(make_reel(tmp_path, clip(hold="all")))
-    assert beats is not None and every is not None
+    assert beats is not None
+    assert every is not None
     assert project(beats)[0].low <= project(every)[0].low
     params = clip_params(beats.clips[0], beats, Pad())
     assert params.hold == "beats"
