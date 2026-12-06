@@ -1,6 +1,6 @@
 # deck2video
 
-Narrated talk videos from a slide deck. Every input is text: the slides, their speaker notes
+Narrated talk videos from a slide deck (and from recorded demos, see [Narrated demo recordings](#narrated-demo-recordings-bundles) and [Reels](#reels)). Every input is text: the slides, their speaker notes
 and a few lines of cues per slide. The tool narrates the notes, renders each slide in its real
 CSS in headless Chromium, plays effects (zoom, pan, spotlight, outline, pulse, reveal) on the
 words being spoken, and assembles an MP4 with subtitles.
@@ -151,6 +151,139 @@ The target's box grows by exactly `scale`; the slide always fills the frame.
 Highlights (`spotlight`, `outline`, `pulse`) stack. The camera effects (`zoom`, `pan`) share
 one camera: when two overlap, the later one takes over.
 
+## Narrated demo recordings (bundles)
+
+`deck2video check|build <bundle-dir>` narrates and retimes a recorded demo. A **narration
+bundle** is what the recorder exports: one recording per app session plus `timeline.json`
+(waypoints, UI events with on-screen boxes, narration segments anchored to events). The only
+contract is [`schemas/narration-bundle.v2.schema.json`](schemas/narration-bundle.v2.schema.json):
+version 2 is read, any other `schema_version` is a `check` error. The bundle is never modified.
+
+```text
+bundle/
+├── timeline.json         # schema_version 2
+├── session-0.webm        # 16:9 recording, times in ms from its first frame, no audio
+└── cues/<segment id>.yaml  # optional (or --cues DIR): effects, see below
+```
+
+```bash
+uv run deck2video check bundle                       # schema, boxes in frame, anchors exist
+uv run deck2video build bundle --voice-adapter fake -o demo.mp4
+```
+
+The recording is footage, the timeline is the script: deck2video retimes footage to the script,
+deterministically, and never invents what the timeline does not contain.
+
+**Narration.** Each narration segment (a waypoint's words, or one beat) is narrated on its own
+through the usual adapters, cache and word timestamps. Segment id = the waypoint id, or
+`<waypoint id>#<n>` for its n-th further segment; it names the cue file.
+
+**Retiming** (`deck2video.retime`, a pure function, tested for its properties):
+
+- *Anchor, then hold.* The footage is cut into pieces at the narration anchors; piece *k* starts on
+  the first word of segment *k* (within one frame), plays its action at recorded pace and holds
+  its last frame until the words end. The action is on screen while its sentence is spoken.
+- *Speed-up.* When a piece's footage is longer than its words it plays faster, up to
+  `--speed-cap` (default 4×, 1–16); if still longer, silence follows the words until the piece
+  ends. Footage is never cut and never plays backwards. Footage before the first anchor plays at
+  `footage / 2 s` clamped to 1..cap, so a 200 ms dialog fill stays readable and a 20 s recompute
+  is a short wait.
+- *Time-lapse marker.* A "4×" chip is drawn while the speed is above 1.5×.
+- *Dwell.* Every event is held 0.7 s, narrated or not; consecutive field commits of one dialog
+  are one hold (0.3 s longer per further field) before the next event.
+- *Lead and tail* are holds of the first and last frame (`--lead`, `--tail`); segments are
+  separated by 0.25 s; app-session boundaries dip through black (0.3 s).
+
+**Overlays.** A synthetic cursor travels to every `pointer` and is there on the event's frame; a
+committed dialog field gets an outline and a chip (`Method: Gauss`) until its group's hold ends; an
+event without pointer or commit shows its caption as a chip. Everything comes from the timeline.
+
+**Decisions.** Decoding vs. an ffmpeg graph: each run of frames is its own ffmpeg call with an
+accurately seeked input (`-ss` before `-i`, no whole-recording buffering). Runs with nothing drawn
+on them are encoded by ffmpeg alone; runs with a cursor, chip, camera, effect or fade are decoded
+to PNG, composed in Chromium on the slide page structure and encoded from the screenshots.
+Determinism is checked on the text twin and on an md5 of the decoded output video. Chips use
+the system sans-serif font, so frames are reproducible per machine, not across font sets.
+
+**Text twin.** `build/session-<n>/timeline.json`: per output frame the source time in the
+recording, mode (`play`/`hold`), speed, cursor, overlays with their boxes, camera and effects.
+
+### Cues on footage
+
+The effect set is the same as for slides (`zoom`, `pan`, `spotlight`, `outline`, `pulse`; `reveal`
+is a `check` error: footage has no child elements). Only the target differs; the cue's `at` is
+an anchor phrase of the segment's narration:
+
+| target | resolves to |
+|--------|-------------|
+| `event:<event id>` or `event:<event id>@<action>` | the event's `box`; must name exactly one event (an ambiguous one lists the actions); a `null` box is an error; the event must lie in the cue's own segment |
+| `element:<display name>@<waypoint id>` | the on-screen box of a 3D element at the waypoint's end (the last `@` separates the waypoint); exactly one entry |
+
+```yaml
+# cues/set-method.yaml
+- at: "collects the settings"
+  effect: zoom
+  target: "event:dialog:method@opened"
+  scale: 2
+```
+
+The camera crops and scales recorded frames and never shows anything outside the recording. **Limit:**
+the box is taken at the event's time (an element's at its waypoint's end) and is static for the
+cue; a target that moves during the cue (dragged dialog, camera move) is out of scope.
+
+### Smoke test against a real bundle
+
+Real bundles (about 200 MB per ten minutes) are never committed. After a Horizon export:
+`deck2video check <bundle>`, then `deck2video build <bundle> --voice-adapter fake -o /tmp/d.mp4`
+and read `build/session-0/timeline.json` (anchors, speeds, `max_speed`) before spending
+ElevenLabs characters.
+
+## Reels
+
+A reel is a cut list over stamped footage: it authors words and selections, never pixels.
+`deck2video check|build <reel-dir>` where the folder holds `reel.yaml`:
+
+```yaml
+deck: ../cards              # slide deck folder, relative to the reel
+speed_cap: 4                # 1–16, every clip
+fade: 0.3                   # dip to black at clip boundaries, seconds
+items:
+  - slide: title            # a slide id of `deck`
+  - bundle: ../bundles/plan-driven-inspection
+    from: import-mbd        # first waypoint, inclusive
+    to: iso-review          # last waypoint, inclusive, same session
+    chapter: Import         # optional chip, identical on slides and clips
+    narration: >
+      One import brings the part and its plan.
+      [[dialog:mutation-dialog@opened]] Where the file is incomplete, Horizon says so.
+  - slide: closing
+```
+
+- A clip is narrated with **one request** for its whole text (the bundle's own narration is not
+  used). A beat `[[<event id>]]` or `[[<event id>@<action>]]` makes the words after it start on that
+  event; it must resolve to exactly one event inside `[from.start, to.end]`, beats in time order
+  (an ambiguous one lists the actions). Without beats the clip is one piece.
+- `check` validates every reference and prints, per item and in total, the footage length and the
+  **projected range** with no render: narration at 2.6 words/s plus pads, against the footage at the
+  cap (low) and at recorded pace (high). It fails a narration over the model's request limit
+  (`eleven_v3`: 5,000 characters). Mixed commits among the clips are reported, not rejected.
+- `build` cuts each clip at its waypoint boundaries, retimes it as above, renders slides as
+  before (same cache) and joins everything in **one voice**: each request carries the text of its
+  neighbours (items n−1 and n+1, up to 400 characters) as ElevenLabs `previous_text` /
+  `next_text`. *eleven_v3 is deliberately sent nothing*: ElevenLabs documents request stitching as
+  unavailable for it and this could not be verified against the API; models that take the fields
+  (`eleven_multilingual_v2`, `eleven_turbo_v2_5`, `eleven_flash_v2_5`) get them. No other model is
+  substituted silently. Context is part of the narration cache key.
+- `chapter` is a small chip drawn over every frame, never part of the footage (ffmpeg overlays it
+  on plain runs, Chromium draws it elsewhere).
+- Output: `reel.mp4`, `.srt`, `.vtt`, `build/<nn>-<id>/timeline.json` per item and
+  `build/reel-index.json` (per clip: bundle `demo`, waypoint range, `commit_sha`, `captured_at`,
+  maximum speed; plus `mixed_commits`).
+- **Provenance on the closing slide.** Put `<span data-d2v-provenance></span>` in the slide; at
+  render time (the slide file is not changed) it becomes *recorded from build 0123abc (captured
+  2026-01-02)* (several builds are listed). No hash is ever typed by hand.
+- Not covered yet: cues inside reel clips.
+
 ## Narration adapters
 
 | adapter      | use                                                         |
@@ -282,6 +415,14 @@ target's bounding box on the 1920×1080 frame. Tests and agents read this instea
 | animations follow the virtual clock | `tests/test_clock.py` |
 | two builds produce identical timelines and frames | `tests/test_integration.py` |
 | editing one note rebuilds one slide | `tests/test_build.py` |
+| bundle schema version 2 only; anchors, boxes and recordings are valid | `check` (`tests/test_bundle.py`) |
+| retime is monotone, anchors land on their frame, holds cover narration deficits, speed cap holds | `tests/test_retime.py` |
+| every event is visible; cursor at the click on the event's frame; outline box = event box | `tests/test_clip.py` |
+| cue targets `event:` / `element:`; `reveal` on footage, unknown or out-of-segment target rejected | `check` (`tests/test_footage_cues.py`) |
+| zoom scales the event box by `scale`; cue starts within one frame of its anchor word; camera stays inside the recording | `tests/test_clip.py`, `tests/test_screencast.py` |
+| a bundle builds to MP4; footage shown = footage in the text twin; two builds identical | `tests/test_screencast.py` |
+| reel references, beats, request limit; projection; unknown bundle/waypoint, `to` before `from` | `check` (`tests/test_reel.py`) |
+| neighbour text in every request; clip cut at waypoint boundaries; projection contains built durations | `tests/test_reel_build.py` |
 
 ## Development
 

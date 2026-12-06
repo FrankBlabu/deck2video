@@ -74,6 +74,8 @@ class ClipInput(BaseModel):
     end_ms: int
     chunks: list[ClipChunk]
     params: Params = Params()
+    chapter: str | None = None
+    """A small chip drawn over every frame (never part of the footage)."""
 
 
 class ClipFrame(BaseModel):
@@ -96,6 +98,7 @@ class ClipTimeline(BaseModel):
 
     clip: str
     recording: str
+    chapter: str | None = None
     fps: int
     frames: int
     duration: float
@@ -258,6 +261,9 @@ def render_clip(
             f"{clip.end_ms / 1000:.1f}s"
         )
 
+    chapter_png: Path | None = None
+    if clip.chapter and not all(fx):
+        chapter_png = renderer.get().chapter_png(clip.chapter, workdir / "chapter.png")
     camera: dict[int, CameraFrame] = {}
     boxes: dict[int, list[EffectFrame]] = {}
     segments: list[Path] = []
@@ -275,10 +281,11 @@ def render_clip(
                     speed=run.speed,
                     frames=run.frames,
                     quality=quality,
+                    overlay=chapter_png,
                 )
             else:
                 if page is None:
-                    page = renderer.get().open(_targets(session, chunks))
+                    page = renderer.get().open(_targets(session, chunks), clip.chapter)
                     runner.page = page
                 renders += 1
                 folder = workdir / "frames"
@@ -331,6 +338,7 @@ def render_clip(
     timeline = ClipTimeline(
         clip=clip.id,
         recording=clip.recording.name,
+        chapter=clip.chapter,
         fps=FPS,
         frames=plan.total,
         duration=round(plan.total / FPS, 4),
@@ -400,6 +408,7 @@ def clip_key(clip: ClipInput, quality: Quality) -> str:
         "range": [clip.start_ms, clip.end_ms],
         "chunks": chunks,
         "params": clip.params.model_dump(),
+        "chapter": clip.chapter,
         "quality": quality.model_dump(),
         "fps": FPS,
     }

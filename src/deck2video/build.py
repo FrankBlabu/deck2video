@@ -104,6 +104,7 @@ def segment_key(
     font_css: str,
     fades: tuple[bool, bool],
     opts: BuildOptions,
+    decorations: dict[str, str] | None = None,
 ) -> str:
     blobs = sorted(set(slide.blobs) | set(BLOB_RE.findall(deck.css)))
     payload = {
@@ -119,8 +120,12 @@ def segment_key(
         "quality": (Quality.best() if opts.best else Quality()).model_dump(),
         "fades": fades,
         "fps": FPS,
-        "page": [s.id for s in deck.visible_slides].index(slide.id) + 1,
+        "page": [s.id for s in deck.visible_slides].index(slide.id) + 1
+        if slide.id in [s.id for s in deck.visible_slides]
+        else 1,
     }
+    if decorations:  # a reel's chapter chip / provenance text; absent for plain decks
+        payload["decorations"] = decorations
     return _sha(json.dumps(payload, sort_keys=True).encode())[:24]
 
 
@@ -241,6 +246,7 @@ def _render_slide(
     pad: Pad,
     quality: Quality,
     fades: tuple[bool, bool],
+    decorations: dict[str, str] | None = None,
 ) -> SegmentMeta:
     timing = segment_timing(narration.duration, pad)
     tmp = folder.with_name(folder.name + ".tmp")
@@ -253,6 +259,8 @@ def _render_slide(
             raise BlockedRequests(
                 f"slides/{slide.id}.html: blocked network request(s): {', '.join(page.blocked)}"
             )
+        if decorations:
+            page.evaluate("o => window.__d2vDecorate(o)", decorations)
         runner = EffectsRunner(page, schedule(cues, narration.words, offset=timing.lead))
         stats = FrameStats()
         hashes: list[str] = []

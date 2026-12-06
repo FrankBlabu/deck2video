@@ -15,6 +15,14 @@ from deck2video.deck import parse_deck
 from deck2video.fonts import FontError
 from deck2video.media import MediaError
 from deck2video.problems import DeckError, Problem
+from deck2video.reel import (
+    ReelOptions,
+    build_reel,
+    format_projection,
+    load_reel,
+    mixed_commits_note,
+    project,
+)
 from deck2video.screencast import BundleOptions, build_bundle, checked_bundle
 from deck2video.tts import ADAPTERS, TTSError
 
@@ -51,7 +59,9 @@ def _parser() -> argparse.ArgumentParser:
         default=4.0,
         help="bundle: fastest footage speed-up, 1-16 (default 4)",
     )
-    build.add_argument("-o", "--output", type=Path, default=Path("talk.mp4"))
+    build.add_argument(
+        "-o", "--output", type=Path, help="output file (default: talk.mp4, demo.mp4 or reel.mp4)"
+    )
     build.add_argument("--slides", type=_slides_arg, help="comma-separated slide ids")
     build.add_argument(
         "--voice", help="ElevenLabs voice id (default: $ELEVENLABS_VOICE_ID or a built-in voice)"
@@ -122,13 +132,57 @@ def run_check_bundle(path: Path, cues_dir: Path | None) -> int:
     return 0
 
 
+def run_check_reel(path: Path) -> int:
+    reel, problems = load_reel(path)
+    if reel is None or problems:
+        report(problems)
+        return 1
+    rows = project(reel)
+    print(f"ok: {len(reel.items)} item(s), {len(reel.clips)} clip(s)")
+    print("projected length (narration at 2.6 words/s; footage at the cap .. at recorded pace):")
+    for line in format_projection(reel, rows):
+        print(line)
+    note = mixed_commits_note(reel)
+    if note:
+        print(f"note: {note}")
+    return 0
+
+
+def run_build_reel(args: argparse.Namespace) -> int:
+    opts = ReelOptions(
+        reel=args.deck,
+        output=args.output or Path("reel.mp4"),
+        build_dir=args.build_dir,
+        adapter=args.voice_adapter,
+        voice=args.voice,
+        model=args.model,
+        recordings=args.recordings,
+        align_model=args.align_model,
+        best=args.best,
+        pad=Pad(lead=args.lead, tail=args.tail),
+    )
+    try:
+        build_reel(opts)
+    except DeckError as exc:
+        report(exc.problems)
+        return 1
+    except (TTSError, FontError, MediaError, BlockedRequests) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     kind = input_kind(args.deck)
     if args.command == "check":
+        if kind == "reel":
+            return run_check_reel(args.deck)
         if kind == "bundle":
             return run_check_bundle(args.deck, args.cues)
         return run_check(args.deck, args.slides)
+    if kind == "reel":
+        return run_build_reel(args)
     if kind == "bundle":
         return run_build_bundle(args)
     return run_build(args)
@@ -137,7 +191,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 def run_build_bundle(args: argparse.Namespace) -> int:
     opts = BundleOptions(
         bundle=args.deck,
-        output=args.output,
+        output=args.output or Path("demo.mp4"),
         build_dir=args.build_dir,
         cues=args.cues,
         adapter=args.voice_adapter,
@@ -163,7 +217,7 @@ def run_build_bundle(args: argparse.Namespace) -> int:
 def run_build(args: argparse.Namespace) -> int:
     opts = BuildOptions(
         deck=args.deck,
-        output=args.output,
+        output=args.output or Path("talk.mp4"),
         build_dir=args.build_dir,
         slides=args.slides,
         adapter=args.voice_adapter,

@@ -16,8 +16,11 @@ RATE = 48000
 
 class FakeAdapter:
     name = "fake"
+    accepts_context = True
 
     def __init__(self, lead: float = 0.2, gap: float = 0.08, per_char: float = 0.055) -> None:
+        self.requests: list[dict[str, str | None]] = []
+        """Every request made: the text, the id and the neighbouring text it carried."""
         self.lead = lead
         self.gap = gap
         self.per_char = per_char
@@ -25,7 +28,17 @@ class FakeAdapter:
     def identity(self) -> dict[str, Any]:
         return {"version": 1, "lead": self.lead, "gap": self.gap, "per_char": self.per_char}
 
-    def synthesize(self, text: str, slide_id: str | None = None) -> Synthesis:
+    def synthesize(
+        self,
+        text: str,
+        slide_id: str | None = None,
+        *,
+        previous_text: str | None = None,
+        next_text: str | None = None,
+    ) -> Synthesis:
+        self.requests.append(
+            {"text": text, "id": slide_id, "previous_text": previous_text, "next_text": next_text}
+        )
         t = self.lead
         out: list[Word] = []
         for token in words(text):

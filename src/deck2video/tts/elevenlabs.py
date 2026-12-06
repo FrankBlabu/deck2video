@@ -23,6 +23,10 @@ DEFAULT_MODEL = "eleven_v3"
 """Carries the flow of a whole note across sentences far better than eleven_multilingual_v2."""
 MAX_CHARS = {"eleven_v3": 5000, "eleven_multilingual_v2": 10000}
 """Characters per request; a note is always sent whole, so it must fit."""
+CONTEXT_MODELS = {"eleven_multilingual_v2", "eleven_turbo_v2_5", "eleven_flash_v2_5"}
+"""Models known to take ``previous_text`` / ``next_text``. ``eleven_v3`` is deliberately absent:
+ElevenLabs documents request stitching as unavailable for it and this has not been verified
+against the API, so nothing is sent (see the README)."""
 OUTPUT_FORMAT = "mp3_44100_128"
 ADAPTER_VERSION = 1
 
@@ -52,6 +56,10 @@ class ElevenLabsAdapter:
         self._sleep = sleep
         self._retries = retries
 
+    @property
+    def accepts_context(self) -> bool:
+        return self.model in CONTEXT_MODELS
+
     def identity(self) -> dict[str, Any]:
         return {
             "version": ADAPTER_VERSION,
@@ -71,7 +79,14 @@ class ElevenLabsAdapter:
             )
         return key
 
-    def synthesize(self, text: str, slide_id: str | None = None) -> Synthesis:
+    def synthesize(
+        self,
+        text: str,
+        slide_id: str | None = None,
+        *,
+        previous_text: str | None = None,
+        next_text: str | None = None,
+    ) -> Synthesis:
         limit = MAX_CHARS.get(self.model)
         if limit is not None and len(text) > limit:
             where = f"slide {slide_id!r}: " if slide_id else ""
@@ -87,6 +102,11 @@ class ElevenLabsAdapter:
             "voice_settings": self.settings,
             "seed": self.seed,
         }
+        if self.accepts_context:
+            if previous_text:
+                body["previous_text"] = previous_text
+            if next_text:
+                body["next_text"] = next_text
         client = self._client or httpx.Client(timeout=120)
         try:
             data = self._post(client, url, body, key)

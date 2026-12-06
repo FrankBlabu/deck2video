@@ -30,7 +30,7 @@ from deck2video.render import CHROMIUM_ARGS
 ORIGIN = "http://deck2video.invalid"
 FOOTAGE_JS = "\n".join(
     files("deck2video").joinpath(f"js/{name}.js").read_text(encoding="utf-8")
-    for name in ("effects", "footage")
+    for name in ("effects", "footage", "chip")
 )
 
 PAGE_CSS = """
@@ -78,14 +78,27 @@ def encode_span(
     speed: float,
     frames: int,
     quality: Quality,
+    overlay: Path | None = None,
 ) -> None:
-    """A plain span: video-only H.264 segment of exactly ``frames`` frames."""
+    """A plain span: video-only H.264 segment of exactly ``frames`` frames.
+
+    ``overlay`` is a full-frame transparent PNG laid over every frame (the chapter chip).
+    """
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".part.mp4")
+    chain = _chain(kind, speed, frames)
+    if overlay is None:
+        graph = ["-vf", f"{chain},format=yuv420p"]
+    else:
+        graph = [
+            "-i", str(overlay), "-filter_complex",
+            f"[0:v]{chain}[v];[v][1:v]overlay=0:0:eof_action=repeat,format=yuv420p[o]",
+            "-map", "[o]",
+        ]  # fmt: skip
     run(
         [
             tool("ffmpeg"), "-v", "error", "-y", *_input(recording, src_ms),
-            "-vf", f"{_chain(kind, speed, frames)},format=yuv420p",
+            *graph,
             "-frames:v", str(frames), "-r", str(FPS), "-fps_mode", "cfr",
             "-c:v", "libx264", "-preset", quality.preset, "-crf", str(quality.crf),
             "-g", str(FPS * 2), "-threads", "1", "-flags:v", "+bitexact",
@@ -148,7 +161,32 @@ class FootageRenderer:
         if self._pw is not None:
             self._pw.stop()
 
-    def open(self, targets: dict[str, tuple[float, float, float, float]]) -> FootagePage:
+    @property
+    def browser(self) -> Browser:
+        assert self._browser is not None, "use FootageRenderer as a context manager"
+        return self._browser
+
+    def chapter_png(self, text: str, out: Path) -> Path:
+        """A full-frame transparent PNG with only the chapter chip (for ffmpeg to overlay)."""
+        page = self.open({}, chapter=text)
+        try:
+            page.evaluate(
+                """() => {
+                    for (const e of [document.documentElement, document.body])
+                        e.style.background = 'transparent';
+                }"""
+            )
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(
+                page.page.screenshot(type="png", omit_background=True, animations="allow")
+            )
+        finally:
+            page.close()
+        return out
+
+    def open(
+        self, targets: dict[str, tuple[float, float, float, float]], chapter: str | None = None
+    ) -> FootagePage:
         """A page whose cue targets (``event:...`` / ``element:...``) are boxes on the frame."""
         assert self._browser is not None, "use FootageRenderer as a context manager"
         context = self._browser.new_context(
@@ -159,11 +197,16 @@ class FootageRenderer:
             locale="en-US",
             timezone_id="UTC",
         )
-        return FootagePage(context.new_page(), targets)
+        return FootagePage(context.new_page(), targets, chapter)
 
 
 class FootagePage:
-    def __init__(self, page: Page, targets: dict[str, tuple[float, float, float, float]]) -> None:
+    def __init__(
+        self,
+        page: Page,
+        targets: dict[str, tuple[float, float, float, float]],
+        chapter: str | None = None,
+    ) -> None:
         self.page = page
         self.folder: Path | None = None
         self.blocked: list[str] = []
@@ -197,6 +240,8 @@ class FootagePage:
 
         page.route("**/*", handle)
         page.goto(f"{ORIGIN}/", wait_until="load")
+        if chapter:
+            page.evaluate("t => window.__d2vDecorate({chapter: t})", chapter)
 
     def evaluate(self, script: str, arg: Any = None) -> Any:
         return self.page.evaluate(script, arg)
