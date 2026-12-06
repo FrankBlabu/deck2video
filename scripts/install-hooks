@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+git config core.hooksPath scripts/hooks
+echo "git hooks from scripts/hooks are active (pre-push runs scripts/check)"

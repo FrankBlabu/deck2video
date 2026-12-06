@@ -1,29 +1,36 @@
 name: CI
 
+# Contributors run every check locally (scripts/check, enforced by the pre-push hook) before a
+# pull request, so pull requests are not built here. This is only a cheap safety net on main:
+# lint, types and the tests that need no browser. The full suite (Chromium) runs locally.
 on:
   push:
     branches: [main]
-  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  test:
+  check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.13"
+          enable-cache: true
       - name: Install dependencies
         run: uv sync --locked --all-extras
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - name: Install Chromium
-        run: uv run playwright install --with-deps chromium
       - name: Ruff
         run: |
           uv run ruff check .
           uv run ruff format --check .
       - name: Type check
         run: uv run mypy
-      - name: Tests
-        run: uv run pytest
+      - name: Tests (no browser)
+        run: uv run pytest -m "not live and not render and not slow"

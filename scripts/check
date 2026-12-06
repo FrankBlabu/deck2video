@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Every check CI used to run, locally and in the order of cost. Run it before each push / PR.
+#   scripts/check          lint, format, types, all tests (Chromium and ffmpeg needed)
+#   scripts/check --fast   lint, format, types and the tests that need no browser
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if ! command -v uv >/dev/null; then
+  echo "scripts/check: uv is required (https://docs.astral.sh/uv/)" >&2
+  exit 127
+fi
+
+step() { printf '\n==> %s\n' "$*"; }
+
+step "ruff check";  uv run ruff check .
+step "ruff format"; uv run ruff format --check .
+step "mypy";        uv run mypy
+if [[ "${1:-}" == "--fast" ]]; then
+  step "pytest (no render, no slow)"; uv run pytest -m "not live and not render and not slow"
+else
+  step "pytest"; uv run pytest
+fi
+printf '\nall checks passed\n'

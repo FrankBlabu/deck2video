@@ -446,13 +446,16 @@ target's bounding box on the 1920×1080 frame. Tests and agents read this instea
 
 ```bash
 uv sync
-uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest
+scripts/check                  # ruff, format, mypy, all tests: run before every PR
+scripts/check --fast           # the same without the browser tests
+scripts/install-hooks          # once per clone: a pre-push hook runs scripts/check
 uv run pytest -m live          # also calls the real ElevenLabs API (needs the key)
 DECK2VIDEO_TEST_LOCAL_MODELS=1 uv run pytest -m live   # real Piper + Whisper (downloads models)
 ```
 
-CI runs lint, type check and all tests (Chromium and ffmpeg included) on every push to
-`main` and every pull request.
+All checks run **locally** (`scripts/check`) before a pull request; pull requests are not built
+in CI. CI only runs on pushes to `main` as a safety net: lint, format, types and the tests that
+need no browser (the Chromium-based tests run locally).
 
 ## License
 

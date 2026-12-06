@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Runs the full local checks before a push, so a failing check never costs CI minutes.
+# Install once per clone: scripts/install-hooks. Skip in an emergency: git push --no-verify.
+exec "$(git rev-parse --show-toplevel)/scripts/check"
