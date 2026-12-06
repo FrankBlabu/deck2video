@@ -141,8 +141,8 @@ def test_beat_not_in_the_timeline_ambiguous_or_out_of_order(tmp_path: Path) -> N
 def test_clip_without_narration_and_too_long_narration(tmp_path: Path) -> None:
     root = make_reel(tmp_path, "  - bundle: @BUNDLES@/a\n    from: open-menu\n    to: set-method\n")
     assert "a clip needs `narration`" in problems(root)[0]
-    root = make_reel(tmp_path, clip(narration="word " * 1100))
-    assert "at most 5000 in one request" in problems(root)[0]
+    root = make_reel(tmp_path, clip(narration="word " * 20100))
+    assert "at most 100000 in one request" in problems(root)[0]
 
 
 def test_slide_problems(tmp_path: Path) -> None:
