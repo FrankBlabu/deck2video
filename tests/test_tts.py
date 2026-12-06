@@ -133,7 +133,8 @@ def test_elevenlabs_request_and_response() -> None:
 def test_elevenlabs_note_must_fit_one_request() -> None:
     adapter = ElevenLabsAdapter(api_key="k", client=mock_client(lambda r: httpx.Response(500)))
     with pytest.raises(
-        TTSError, match=r"slide 'long': the note has 100001 characters; eleven_v4 reads at most 100000"
+        TTSError,
+        match=r"slide 'long': the note has 100001 characters; eleven_v4 reads at most 100000",
     ):
         adapter.synthesize("x" * 100001, "long")
 
