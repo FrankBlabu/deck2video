@@ -1,0 +1,6 @@
+{
+  "v": 5,
+  "title": "How deck2video works",
+  "order": ["title", "text", "pipeline", "cues", "deterministic", "demos"],
+  "faces": {}
+}

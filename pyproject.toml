@@ -48,6 +48,8 @@ packages = ["src/deck2video"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# docs/ holds the intro deck and its stdlib-only PDF script, not project code
+extend-exclude = ["docs"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PT"]
